@@ -382,7 +382,7 @@ func TestAgyUsageAnonymousReportDoesNotProbeUnrelatedProcesses(t *testing.T) {
 		calls.Add(1)
 		return usagequota.AgyIdentity{AccountKey: "other"}, true
 	}
-	h := &runtimeConn{hello: runtimeHello{Runtime: "agy"}}
+	h := saidHello(&runtimeConn{hello: runtimeHello{Runtime: "agy"}})
 	raw := fmt.Sprintf(`{"provider":"agy","name":"Antigravity","sampled_at":%q,"windows":[{"window_minutes":300,"used_percent":15}]}`, now.Format(time.RFC3339Nano))
 	synctest.Test(t, func(t *testing.T) {
 		n.runtimeUsageWindows(h, json.RawMessage(raw), now)
@@ -398,7 +398,7 @@ func TestAgyUsageAnonymousReportDoesNotProbeUnrelatedProcesses(t *testing.T) {
 func TestAgyUsageInferredIdentityNotTrustedAfterRestart(t *testing.T) {
 	now := time.Now().UTC()
 	n := &Node{dir: t.TempDir()}
-	h := &runtimeConn{hello: runtimeHello{Runtime: "agy"}}
+	h := saidHello(&runtimeConn{hello: runtimeHello{Runtime: "agy"}})
 	n.usageWin.agyIdentity = &agyUsageIdentity{origin: agyUsageOrigin{31, 32}, at: now, value: usagequota.AgyIdentity{Name: "Old", AccountKey: "old"}}
 	h.builtinAgy, h.pid, h.agyACPPIDs = true, 31, map[string]int{"one": 32}
 	report := func(n *Node, at time.Time, used int) {
@@ -420,7 +420,7 @@ func TestAgyUsageInferredIdentityNotTrustedAfterRestart(t *testing.T) {
 func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now().UTC()
-		conn := &runtimeConn{hello: runtimeHello{Runtime: "agy"}, builtinAgy: true, pid: 31, agyACPPIDs: map[string]int{"one": 32}}
+		conn := saidHello(&runtimeConn{hello: runtimeHello{Runtime: "agy"}, builtinAgy: true, pid: 31, agyACPPIDs: map[string]int{"one": 32}})
 		alice := usagequota.AgyIdentity{Name: "alice@example.com", Plan: "Google AI Ultra", AccountKey: "acct-digest-alice"}
 		bob, ok := parseAgyUserStatusJSON([]byte(`{"userStatus":{"email":"bob@example.com","name":"Bob","userTier":{"name":"Google AI Ultra"}}}`))
 		if !ok || bob.Name != "bob@example.com" || bob.Plan != "Google AI Ultra" || len(bob.AccountKey) != 64 {
@@ -494,7 +494,7 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 
 		multi := &Node{}
 		multi.usageWin.agyLocalStatus = localStatus
-		custom := &runtimeConn{hello: runtimeHello{Runtime: "agy-multi"}}
+		custom := saidHello(&runtimeConn{hello: runtimeHello{Runtime: "agy-multi"}})
 		send(multi, custom, alice, now, 12.5)
 		send(multi, custom, carol, now, 15)
 		for _, id := range []usagequota.AgyIdentity{bob, display} {
@@ -549,7 +549,7 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 func TestRuntimeUsageWindowsKeysLegacyAgyEmail(t *testing.T) {
 	now := time.Now().UTC()
 	n := &Node{}
-	conn := &runtimeConn{hello: runtimeHello{Runtime: "agy"}}
+	conn := saidHello(&runtimeConn{hello: runtimeHello{Runtime: "agy"}})
 	aliceKey, bobKey := usagequota.HashKey("agy:alice@example.com"), usagequota.HashKey("agy:bob@example.com")
 	windows := []proto.UsageWindow{{WindowMinutes: 300, UsedPercent: 25}}
 	n.usageWin.accounts = map[string]proto.UsageNodeAccount{
@@ -594,7 +594,7 @@ func TestRuntimeUsageWindowsKeysLegacyAgyEmail(t *testing.T) {
 
 	// A multi-account custom runtime keeps distinct keyed source entries for legacy emails.
 	multi := &Node{}
-	multiConn := &runtimeConn{hello: runtimeHello{Runtime: "agy-multi"}}
+	multiConn := saidHello(&runtimeConn{hello: runtimeHello{Runtime: "agy-multi"}})
 	pushEmail(multi, multiConn, " Alice@Example.COM ")
 	pushEmail(multi, multiConn, "bob@example.com")
 	got = multi.usageSnapshot().Accounts
@@ -615,7 +615,7 @@ func TestRuntimeUsageWindowsKeysLegacyAgyEmail(t *testing.T) {
 func TestRuntimeUsageWindowsKeepsMultipleAccounts(t *testing.T) {
 	now := time.Now().UTC()
 	n := &Node{}
-	conn := &runtimeConn{hello: runtimeHello{Runtime: "agy-multi"}}
+	conn := saidHello(&runtimeConn{hello: runtimeHello{Runtime: "agy-multi"}})
 	window := proto.UsageWindow{WindowMinutes: 300, UsedPercent: 25}
 	push := func(provider, key string, offset time.Duration, windows []proto.UsageWindow) {
 		t.Helper()
@@ -648,7 +648,7 @@ func TestRuntimeUsageWindowsBuiltinAgySwitchEvictsOldKeyAndPersists(t *testing.T
 	now := time.Now().UTC().Truncate(time.Second)
 	n, home := testNode(t)
 	n.dir = filepath.Join(home, "node")
-	conn := &runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}}
+	conn := saidHello(&runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}})
 	win := func(used float64) []proto.UsageWindow {
 		reset := now.Add(2 * time.Hour)
 		return []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: used, ResetsAt: &reset, Model: "Gemini Models"}}
@@ -759,7 +759,7 @@ func TestRuntimeUsageWindowsBuiltinAgyIsolation(t *testing.T) {
 
 	// Even though unrelated sources have SampledAt == now (newer than -1m), switching runtime:agy to Bob at -1m
 	// must evict only runtime:agy:key-alice and leave every other source intact.
-	conn := &runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}}
+	conn := saidHello(&runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}})
 	payload, err := json.Marshal(proto.UsageNodeAccount{
 		UsageAccount: proto.UsageAccount{Provider: "agy", Name: "bob@example.com", Plan: "Google AI Pro", SampledAt: now.Add(-time.Minute), Windows: win},
 		AccountKey:   "key-bob",
@@ -804,7 +804,7 @@ func checkAgySwitchAndDegradedReports(t *testing.T, name, key string) {
 	now := time.Now().UTC().Truncate(time.Second)
 	switched := now.Add(-3 * time.Minute)
 	n := &Node{}
-	conn := &runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}, builtinAgy: true, pid: 31, agyACPPIDs: map[string]int{"one": 32}}
+	conn := saidHello(&runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}, builtinAgy: true, pid: 31, agyACPPIDs: map[string]int{"one": 32}})
 	alice := usagequota.AgyIdentity{Name: "alice@example.com", Plan: "Google AI Ultra", AccountKey: "key-alice"}
 	n.usageWin.agyLocalStatus = func(context.Context, agyUsageOrigin) (usagequota.AgyIdentity, bool) {
 		t.Error("queried local status for a verified account")
@@ -971,7 +971,7 @@ func TestFakeCodexUsageApp(t *testing.T) {
 
 func TestRuntimeUsageWindowsAccountSourcesStayScoped(t *testing.T) {
 	n := &Node{dir: t.TempDir()}
-	conn := &runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}, builtinAgy: true, pid: 31, agyACPPIDs: map[string]int{"one": 32}}
+	conn := saidHello(&runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID}, builtinAgy: true, pid: 31, agyACPPIDs: map[string]int{"one": 32}})
 	push := func(rt *runtimeConn, key string, at time.Time) {
 		raw, err := json.Marshal(proto.UsageNodeAccount{AccountKey: key, UsageAccount: proto.UsageAccount{
 			Provider: "agy", Name: key, SampledAt: at, Windows: []proto.UsageWindow{{WindowMinutes: 300, UsedPercent: 10}},
@@ -985,7 +985,7 @@ func TestRuntimeUsageWindowsAccountSourcesStayScoped(t *testing.T) {
 	push(conn, "key-a", base)
 	push(conn, "key-b", base.Add(time.Minute))
 	push(conn, "key-a", base.Add(-time.Minute)) // late old-account sample is rejected
-	external := &runtimeConn{hello: runtimeHello{Runtime: "agy-external", Agent: agyAgent}}
+	external := saidHello(&runtimeConn{hello: runtimeHello{Runtime: "agy-external", Agent: agyAgent}})
 	push(external, "ext-key", base)
 	externalFound, builtinKeys := false, 0
 	for _, a := range n.usageSnapshot().Accounts {

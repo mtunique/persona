@@ -19,6 +19,7 @@ func reportAgyUsageForPersistence(t *testing.T, n *Node, now time.Time) {
 	t.Helper()
 	h := new(runtimeConn)
 	h.hello.Runtime = "agy"
+	saidHello(h)
 	data, err := json.Marshal(proto.UsageNodeAccount{
 		AccountKey: "agy-account",
 		UsageAccount: proto.UsageAccount{
