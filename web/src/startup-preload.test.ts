@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parse } from "acorn";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { rememberHubModules } from "./core/module-hub-storage";
 import { storedKeyAlias } from "./lib/compatibility";
 import { assetsIn } from "./lib/sw-routes";
 import {
-  brotliCopies, BROTLI_MIN_SIZE, earlyAssistantScript, earlyCatalogBytes, EARLY_CATALOG_BUDGET, EXPORT_NAME_PLACEHOLDER, FIRST_SCREEN_LOW_ROOM, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes,
+  bootFiles, deferBootAssets, brotliCopies, BROTLI_MIN_SIZE, earlyAssistantScript, earlyCatalogBytes, EARLY_CATALOG_BUDGET, EXPORT_NAME_PLACEHOLDER, FIRST_SCREEN_LOW_ROOM, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes,
   HASH_PLACEHOLDER, idleImports, localeDirs, nameHashes, placeholderExportNames, placeholderHashes, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus,
 } from "./startup-preload";
 
@@ -262,6 +263,46 @@ describe("inline assistant read", () => {
 });
 
 describe("startup preload script", () => {
+  const entry = ["assets/main.js", "assets/styles.css"];
+  const deferred = deferBootAssets(
+    '<head><script type="module" src="./assets/main.js"></script><link rel="stylesheet" href="./assets/styles.css"></head><body></body>',
+    entry[0]!, ["assets/App-entry.js", "assets/client-early.js"],
+  );
+  const activate = deferred.match(/<script>([\s\S]*?)<\/script>/)![1]!;
+  const preload = preloadScript({ ...files, entry }, { earlyAssistant: true });
+
+  it("keeps every generated inline script in ES5 and starts the entry after the guard", () => {
+    for (const source of [activate, preload, fontStartupScript("assets/fonts.js")]) parse(source, { ecmaVersion: 5 });
+    const guarded = '<base href="/"><script>guard()</script><!-- boot-guard-ready -->';
+    expect(preloadAfterBase(guarded, preload).startsWith(guarded)).toBe(true);
+    new Function(preload)();
+    expect([...document.head.querySelectorAll("link")].slice(0, 2).map((l) => l.getAttribute("href"))).toEqual(entry.map((f) => "./" + f));
+  });
+
+  it("retains literal whole CSS and dynamic startup files for either worker", () => {
+    expect(assetsIn(deferred).sort()).toEqual(["/assets/App-entry.js", "/assets/client-early.js", "/assets/main.js", "/assets/styles.css"]);
+    expect(deferred.indexOf("<body>")).toBeLessThan(deferred.indexOf("assets/main.js"));
+  });
+
+  it("loads no modules, styles, fonts or early reads during recovery", () => {
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    vi.stubGlobal("__personaRecovery", () => {});
+    vi.stubGlobal("fetch", vi.fn());
+    try {
+      localStorage.setItem("persona.token", "fixture");
+      document.body.innerHTML = deferred;
+      new Function(preload)();
+      new Function(activate)();
+      new Function(fontStartupScript("assets/fonts.js"))();
+      expect(document.querySelector('link,script[type="module"]')).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(frame).not.toHaveBeenCalled();
+    } finally {
+      document.body.innerHTML = "";
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("has a catalog for every client language", () => {
     expect(Object.keys(langs).sort()).toEqual([...LANGS].sort());
     expect(files.matches).toEqual(LANG_MATCHES);
@@ -357,6 +398,32 @@ describe("startup preload script", () => {
   });
 });
 
+describe("files the page loads before it draws", () => {
+  const started = new Set(["assets/main-1.js", "assets/entry-shared-2.js", "assets/client-3.js", "assets/app-first-4.js"]);
+  const chunks = [
+    { fileName: "assets/react-5.js", imports: ["assets/entry-shared-2.js"] }, // re-exports react from a startup chunk
+    { fileName: "assets/client-6.js", imports: ["assets/client-3.js"] },
+    { fileName: "assets/App-7.js", imports: ["assets/app-first-4.js"] },
+    { fileName: "assets/PasswordLogin-8.js", imports: ["assets/app-first-4.js", "assets/auth-9.js"] }, // brings code of its own
+    { fileName: "assets/client-3.js", imports: [] },
+  ];
+
+  it("are main's lazy imports that only re-export startup chunks, and the early catalogs", () => {
+    const main = { dynamicImports: ["assets/react-5.js", "assets/client-6.js", "assets/App-7.js", "assets/PasswordLogin-8.js", "assets/client-3.js"] };
+    expect(bootFiles(main, chunks, started, ["assets/client-early-10.js", "assets/client-early-11.js"])).toEqual([
+      "assets/react-5.js",
+      "assets/client-6.js",
+      "assets/App-7.js",
+      "assets/client-early-10.js",
+      "assets/client-early-11.js",
+    ]);
+  });
+
+  it("are none beyond the early catalogs when main imports nothing lazily", () => {
+    expect(bootFiles({ dynamicImports: [] }, chunks, started, ["assets/client-early-10.js"])).toEqual(["assets/client-early-10.js"]);
+  });
+});
+
 describe("modules' pages of their own", () => {
   it("reads each module's standalonePages, and refuses one without its standalone.tsx", () => {
     expect(standalonePages(join(__dirname, "modules"))).toEqual([{ base: "screen", module: "screen-share" }]);
@@ -382,9 +449,14 @@ it("defers the font startup module until the app has committed and had a frame t
     expect(frame).not.toHaveBeenCalled();
     root.appendChild(document.createElement("main"));
     await Promise.resolve();
+    expect(frame).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("persona-app-commit"));
     expect(frame).toHaveBeenCalledTimes(1);
     frame.mock.calls[0]![0](0);
     expect(frame).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('script[type="module"]')).toBeNull();
+    frame.mock.calls[1]![0](0);
+    expect(document.querySelector('script[type="module"]')?.getAttribute("src")).toMatch(/\/assets\/fonts.js$/);
   } finally {
     root.remove();
   }

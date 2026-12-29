@@ -30,6 +30,7 @@ export function localeDirs(dir: string): Record<string, string[]> {
 }
 
 export interface PreloadFiles {
+  entry?: string[];
   shared: string[];
   app: string[];
   /** The modules' pages of their own (core/module-host.ts `standalonePages`), by their address' first segment: the
@@ -53,11 +54,28 @@ export function standalonePages(dir = fileURLToPath(new URL("./modules/", import
     });
 }
 
+/** The files main.tsx loads before it draws that no tag or preload list names, for the service worker to keep with the
+ *  shell (deferBootAssets): its lazy imports that bring nothing beyond the files already started (Rolldown's
+ *  small chunks that only re-export a startup chunk: react, the client, the PWA helper, App…), and the early part of each
+ *  language's catalog, which the main conversation waits for (src/i18n/index.ts loadEarly). */
+export function bootFiles(
+  main: { dynamicImports: readonly string[] },
+  chunks: readonly { fileName: string; imports: readonly string[] }[],
+  started: ReadonlySet<string>,
+  earlyCatalogs: readonly string[],
+): string[] {
+  const lazy = main.dynamicImports.flatMap((file) => chunks.find((c) => c.fileName === file) ?? []);
+  const reexports = lazy.filter((c) => !started.has(c.fileName) && c.imports.every((name) => started.has(name)));
+  return [...new Set([...reexports.map((c) => c.fileName), ...earlyCatalogs])];
+}
+
 /** Keep the hub's <base> verbatim and run the classic script before any stylesheet can block it. */
 export function preloadAfterBase(html: string, script: string): string {
   const base = /<base(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/i.exec(html);
   if (!base) throw new Error("startup-preload: index.html is missing a <base> tag");
-  const end = base.index + base[0].length;
+  const marker = "<!-- boot-guard-ready -->";
+  const guard = html.indexOf(marker, base.index);
+  const end = guard < 0 ? base.index + base[0].length : guard + marker.length;
   return `${html.slice(0, end)}\n    <script>${script}</script>${html.slice(end)}`;
 }
 
@@ -80,7 +98,7 @@ export function earlyAssistantScript(): string {
       var token = localStorage.getItem("persona.token");
       if (!token || localStorage.getItem(${JSON.stringify(DEV_MODE_KEY)}) !== null) return;
       var manager = localStorage.getItem(${JSON.stringify(MANAGER_CHOICE_KEY)} + (apiBase ? ":" + apiBase : "")) || "";
-      var instance = crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);
+      var instance = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Math.random().toString(36).slice(2);
       var headers = {
         "Authorization": "Bearer " + token,
         "Accept-Language": lang,
@@ -96,20 +114,16 @@ export function earlyAssistantScript(): string {
       var abort = function () { controller.abort(); };
       var at = Date.now();
       var timer = setTimeout(abort, ${READ_TIMEOUT_MS});
-      var answer = (async function () {
-        try {
-          var res = await fetch(url, { headers: headers, redirect: "manual", cache: "no-store", signal: controller.signal });
-          var text = await res.text();
-          return {
-            status: res.status, type: res.type, redirected: res.redirected,
-            contentType: res.headers.get("Content-Type") || "", etag: res.headers.get("ETag"), text: text
-          };
-        } catch (e) {
-          return null;
-        } finally {
-          clearTimeout(timer);
-        }
-      })();
+      var answer = fetch(url, { headers: headers, redirect: "manual", cache: "no-store", signal: controller.signal })
+        .then(function (res) {
+          return res.text().then(function (text) {
+            return {
+              status: res.status, type: res.type, redirected: res.redirected,
+              contentType: res.headers.get("Content-Type") || "", etag: res.headers.get("ETag"), text: text
+            };
+          });
+        })
+        .then(function (result) { clearTimeout(timer); return result; }, function () { clearTimeout(timer); return null; });
       window.__personaEarlyReads = {
         v: 1, instance: instance, token: token, lang: lang, manager: manager, base: apiBase,
         assistant: { url: url, at: at, answer: answer, abort: abort }
@@ -121,6 +135,7 @@ export function earlyAssistantScript(): string {
 /** Add a modulepreload (or style preload) link for the preferred language's catalog and the page's files. */
 export function preloadScript(files: PreloadFiles, { earlyAssistant = false } = {}): string {
   return `(function () {
+  if (window.__personaRecovery) return;
   var files = ${JSON.stringify(files)};
   function add(href) {
     var l = document.createElement("link");
@@ -157,31 +172,50 @@ export function preloadScript(files: PreloadFiles, { earlyAssistant = false } = 
     } catch (e) {}
   }
   ${earlyAssistant ? earlyAssistantScript() : ""}
-  [files.catalogs[lang]].concat(files.shared, own ? own.files : files.app).forEach(add);
+  (files.entry || []).concat(files.catalogs[lang], files.shared, own ? own.files : files.app).forEach(add);
 })();`;
+}
+
+/** Keep literal asset tags for the version checker and both generations of the worker.
+ *  Template contents stay inert until the static shell exists and the guard permits startup. */
+export function deferBootAssets(html: string, entry: string, boot: string[]): string {
+  const tags: string[] = [];
+  html = html.replace(/<script type="module"[^>]* src="[^"]+"><\/script>|<link rel="(?:modulepreload|stylesheet)"[^>]*>/g, (tag) => {
+    tags.push(tag);
+    return "";
+  });
+  if (!tags.some((tag) => tag.includes(entry) && tag.startsWith("<script")) ||
+      !tags.some((tag) => tag.includes('rel="stylesheet"'))) throw new Error("startup-preload: missing module entry or stylesheet");
+  // The older worker scans literal hrefs. Keep early catalogs and re-exports without loading every language.
+  const offline = boot.map((file) => `<link href="./${file}">`).join("");
+  return html.replace("</body>", () => `<template id="boot-files">${offline}</template>
+    <template id="boot-assets">${tags.join("")}</template>
+    <script>
+      if (!window.__personaRecovery) {
+        document.head.appendChild(document.importNode(document.getElementById("boot-assets").content, true));
+      }
+    </script>
+  </body>`);
 }
 
 /** Font registration and the Hub read are deferred until after the app commits and the browser has painted it. */
 export function fontStartupScript(module: string): string {
   return `(function () {
-  var root = document.getElementById("root");
+  if (window.__personaRecovery) return;
   if (/^screen\\/[^/]/.test(location.pathname.slice(new URL(document.baseURI).pathname.length))) return;
   function start() {
     requestAnimationFrame(function () {
       requestAnimationFrame(function () {
-        import(new URL(${JSON.stringify(`./${module}`)}, document.baseURI).href).then(function () { dispatchEvent(new Event("persona-font-startup")); }).catch(function () {});
+        var script = document.createElement("script");
+        script.type = "module";
+        script.src = new URL(${JSON.stringify(`./${module}`)}, document.baseURI).href;
+        script.onload = function () { dispatchEvent(new Event("persona-font-startup")); };
+        document.head.appendChild(script);
       });
     });
   }
-  if (root.childElementCount) start();
-  else {
-    var observer = new MutationObserver(function () {
-      if (!root.childElementCount) return;
-      observer.disconnect();
-      start();
-    });
-    observer.observe(root, { childList: true });
-  }
+  if (window.__personaAppMounted) start();
+  else window.addEventListener("persona-app-commit", start, { once: true });
 })();`;
 }
 

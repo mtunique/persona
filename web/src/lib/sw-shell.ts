@@ -102,8 +102,19 @@ export async function keepCompleteShell(
       }
     }),
   );
-  if (complete) await shellCache.put("/", res);
-  await trimAssetCache(assetCache, limit, complete ? new Set(urls) : undefined);
+  let keep = new Set(urls);
+  if (complete) {
+    await shellCache.put("/", res);
+  } else {
+    // Partial downloads may exceed the limit. Never evict the last bootable build on a failed read.
+    try {
+      const saved = await shellCache.match("/", { ignoreVary: true });
+      keep = new Set(saved ? extractAssets(await saved.clone().text()) : []);
+    } catch {
+      return false;
+    }
+  }
+  await trimAssetCache(assetCache, limit, keep);
   return complete;
 }
 

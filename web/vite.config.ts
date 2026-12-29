@@ -3,9 +3,11 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, minify, normalizePath, type Logger, type Plugin } from "vite";
+import ts from "typescript";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { brotliCopies, earlyCatalogBytes, EARLY_CATALOG_BUDGET, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes, IDLE_TIER_BUDGET, idleImports, localeDirs, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus } from "./src/startup-preload";
+import { bootFiles, deferBootAssets, brotliCopies, earlyCatalogBytes, EARLY_CATALOG_BUDGET, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes, IDLE_TIER_BUDGET, idleImports, localeDirs, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus } from "./src/startup-preload";
+import { preloadLists } from "./src/preload-lists";
 import { codeSplitting } from "./src/chunk-groups";
 import { textScale } from "./src/lib/text-scale";
 import { hasSelectors } from "./src/lib/has-selectors";
@@ -100,9 +102,12 @@ function startupPreload(idle: Set<string>): Plugin {
   const appHTML = normalizePath(fileURLToPath(new URL("./index.html", import.meta.url)));
   // The inline scripts are classic scripts, so their top-level names stay as written (Oxc mangles only within them).
   const compact = async (script: string) => {
-    const out = await minify("startup-inline.js", script, { compress: { target: "es2022" } });
+    const out = await minify("startup-inline.js", script, { compress: { target: "ie11" } });
     if (out.errors.length) throw new Error(`startup-preload: minifying an inline script: ${out.errors.map((e) => e.message).join("; ")}`);
-    return out.code.trim();
+    // Oxc prints template literals even for legacy targets. Emit the classic scripts as ES5.
+    return ts.transpileModule(out.code, {
+      compilerOptions: { target: ts.ScriptTarget.ES5, module: ts.ModuleKind.None },
+    }).outputText.trim();
   };
   let startup: string[] | undefined; // the first screen's files, set by transformIndexHtml for the client page
   let screens: [string, string[]][] = []; // each language's first screen of the App (not the live screen)
@@ -167,7 +172,14 @@ function startupPreload(idle: Set<string>): Plugin {
       order: "post",
       async handler(html, ctx) {
         const fontTag = (script: string) => ({ tag: "script", children: script, injectTo: "body" as const });
-        if (!ctx.bundle) return normalizePath(ctx.filename) === appHTML ? [fontTag(fontStartupScript("src/ui/font-startup.ts"))] : html;
+        if (!ctx.bundle) {
+          if (normalizePath(ctx.filename) !== appHTML) return html;
+          const url = new URL(ctx.originalUrl ?? ctx.path, "http://localhost");
+          if (url.pathname === "/" && url.searchParams.getAll("safe_ui").includes("1")) {
+            return html.replace(/<script type="module"[^>]*>[\s\S]*?<\/script>/g, "");
+          }
+          return [fontTag(fontStartupScript("src/ui/font-startup.ts"))];
+        }
         if (ctx.chunk?.name !== "main") return html; // not admin/index.html
         const chunks = Object.values(ctx.bundle).filter((c) => c.type === "chunk");
         // react-dom/client shares a chunk with other modules (no facade): look a module up by the chunk holding it.
@@ -199,6 +211,7 @@ function startupPreload(idle: Set<string>): Plugin {
         const shared = group(["/react-dom/client.js", "/src/lib/pwa.ts"].map(find), main);
         const page = (roots: string[]) => group(roots.map(find), new Set([...main, ...shared]));
         const files = {
+          entry,
           shared,
           app: page(["/src/ui/extension-theme-provider.tsx", "/src/App.tsx"]),
           // the modules with such pages, which main.tsx reads first, then the page's own code; the core-only lane builds
@@ -245,10 +258,13 @@ function startupPreload(idle: Set<string>): Plugin {
           if (parser) this.error(`startup-preload: Markdown parser ${parser} is in the ${tier} (${chunk.fileName}); load it on demand`);
         }
         screens = Object.entries(files.catalogs).map(([lang, catalog]) => [lang, [...new Set([...entry, ...shared, ...files.app, catalog])]]);
+        const boot = bootFiles(ctx.chunk, chunks, new Set([...entry, ...shared, ...files.app]), Object.values(earlyCatalogFiles));
+        html = deferBootAssets(html, ctx.chunk.fileName, boot);
         // Keep the shell small as the deferred startup adds an inline loader. Compile the adjacent before-paint
         // scripts too, since the HTML entry's classic scripts do not go through the normal JS minifier.
         for (const [tag, source] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
-          html = html.replace(tag, `<script>${await compact(source)}</script>`);
+          const code = await compact(source);
+          html = html.replace(tag, () => `<script>${code}</script>`);
         }
         return {
           html: preloadAfterBase(html, await compact(script)),
@@ -307,10 +323,12 @@ const STANDALONE_CHUNK: ReadonlySet<string> = new Set(CORE_ONLY ? [] : [
 /** The pages lazyPage loads at idle: startup-preload finds them while it transforms, before Rolldown cuts the chunks. */
 const IDLE_PAGES = new Set<string>();
 
+const lazyPreloads = preloadLists();
+
 export default defineConfig({
   // Under Vitest the catalogs reach the tests' module runner as files it reads (web/i18n-catalogs.ts, the file form).
   plugins: [coreOnly(), testWorkerLimit(), katexFonts, environment.VITEST ? i18nTestCatalogs : i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(IDLE_PAGES), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses, browserExtensionAsset(),
-    compatBootstrap(fileURLToPath(new URL("./public/compatibility-bootstrap.js", import.meta.url))), sourceOffsets()],
+    compatBootstrap(fileURLToPath(new URL("./public/compatibility-bootstrap.js", import.meta.url))), lazyPreloads.plugin, sourceOffsets()],
   // Text size (src/lib/text-scale.ts): font sizes become calc(size * var(--text-scale, 1)), after Tailwind wrote them.
   // Group-has selectors in a shape Chrome can narrow (src/lib/has-selectors.ts).
   css: { postcss: { plugins: [textScale(), hasSelectors()] } },
@@ -347,6 +365,7 @@ export default defineConfig({
     exclude: [...configDefaults.exclude, "e2e/ui/**", ...(CORE_ONLY ? ["src/modules/**"] : [])],
   },
   build: {
+    modulePreload: lazyPreloads.modulePreload,
     target: "es2022",
     sourcemap: false,
     chunkSizeWarningLimit: 900,

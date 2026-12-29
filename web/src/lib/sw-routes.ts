@@ -40,6 +40,7 @@ export function assetsIn(html: string): string[] {
   if (out.size === 0) return [];
   const headEnd = html.indexOf("</head>");
   const head = headEnd >= 0 ? html.slice(0, headEnd) : html;
-  for (const m of head.matchAll(/["'](?:\.?\/)?(assets\/[^"'?#\s]+\.(?:js|css))["']/g)) out.add(`/${m[1]}`);
+  // the minifier writes those names as template literals (`assets/…`), so a backtick counts as a quote too
+  for (const m of head.matchAll(/["'`](?:\.?\/)?(assets\/[^"'`?#\s]+\.(?:js|css))["'`]/g)) out.add(`/${m[1]}`);
   return [...out];
 }

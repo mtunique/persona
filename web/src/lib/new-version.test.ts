@@ -13,6 +13,12 @@ const shell = (entry: string, css = "styles-CCCC.css") =>
   `<!doctype html><html><head><base href="/"><script type="module" crossorigin src="./assets/${entry}"></script><link rel="modulepreload" crossorigin href="./assets/react-AAAA.js"><link rel="stylesheet" href="./assets/${css}"></head><body><div id="root"></div></body></html>`;
 
 describe("the shell's build", () => {
+  it("fingerprints inert application tags before activation", () => {
+    const tags = '<template id="boot-assets"><script type="module" src="./assets/main-1.js"></script><link rel="stylesheet" href="./assets/all-2.css"></template>';
+    expect(shellEntry(tags)).toBe("/assets/main-1.js");
+    expect(shellFingerprint(tags)).toBe("/assets/all-2.css /assets/main-1.js");
+  });
+
   it("is the entry script it loads", () => {
     expect(shellEntry(shell("index-B1.js"))).toBe("/assets/index-B1.js");
     expect(shellEntry('<script src="/x.js"></script><script type=module src="/assets/index-Z.js"></script>')).toBe("/assets/index-Z.js");

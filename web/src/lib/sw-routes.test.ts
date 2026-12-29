@@ -93,6 +93,23 @@ describe("service worker routes", () => {
     // A proxy sign-in page with no Vite static tags must never be treated as the app shell.
     expect(assetsIn(`<html><head><script>var s=["assets/fake-1.js"];</script></head><body>login</body></html>`)).toEqual([]);
   });
+
+  it("reads the preload list as the build minifies it, with template literals", () => {
+    // A worker may inherit a minified shell from an older build.
+    const html = `<!doctype html><html><head><base href="/" />
+      <script>(function(){var e={shared:[\`assets/client-3.js\`,\`assets/react-dom-4.js\`],app:[\`assets/app-first-5.js\`],catalogs:{en:\`assets/_meta.json-6.js\`,"zh-Hans":\`assets/_meta.json-7.js\`},sheet:\`assets/entry-shared-9.css\`};})();</script>
+      <script type="module" crossorigin src="./assets/main-1.js"></script>
+    </head><body><script>import(new URL(\`./assets/fonts-99.js\`,document.baseURI).href)</script></body></html>`;
+    expect(assetsIn(html)).toEqual([
+      "/assets/main-1.js",
+      "/assets/client-3.js",
+      "/assets/react-dom-4.js",
+      "/assets/app-first-5.js",
+      "/assets/_meta.json-6.js",
+      "/assets/_meta.json-7.js",
+      "/assets/entry-shared-9.css",
+    ]);
+  });
 });
 
 // public/manifest.webmanifest: what Chrome needs to install it, and every icon it names is there at its size.
