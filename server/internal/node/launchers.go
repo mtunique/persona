@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"maps"
@@ -17,15 +18,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/quota"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
@@ -46,12 +51,12 @@ var launcherCache struct {
 	rcAt        time.Time // the read rc belongs to: compared only while at is still that read's
 	rcChecked   time.Time // when rc was last compared with the files
 	list        []proto.Launcher
-	generation  uint64                      // incremented whenever a discovery publishes a new list
-	refreshGate nodekit.LauncherRefreshGate // orders scan starts so refresh:true never reuses a pre-existing scan
-	lookups     uint64                      // incremented by a changed list, a re-read of a wrong one and a refresh: agentExecutable's misses stand while it does
-	invalidated uint64                      // incremented when local PATH/config changes invalidate cached discovery
-	fetch       singleflight.Group          // concurrent asks share the login shell's result, including failure
-	fetching    bool                        // a background refresh (cachedLaunchers) is running
+	generation  uint64                     // incremented whenever a discovery publishes a new list
+	refreshGate mprobe.LauncherRefreshGate // orders scan starts so refresh:true never reuses a pre-existing scan
+	lookups     uint64                     // incremented by a changed list, a re-read of a wrong one and a refresh: agentExecutable's misses stand while it does
+	invalidated uint64                     // incremented when local PATH/config changes invalidate cached discovery
+	fetch       singleflight.Group         // concurrent asks share the login shell's result, including failure
+	fetching    bool                       // a background refresh (cachedLaunchers) is running
 	// codex: how each Codex launcher runs (codex_start.go), its words as the shell would run them.
 	codex map[string][]string
 	// codexAliases distinguishes configured aliases from the plain PATH/bundled launchers, even when their argv matches.
@@ -104,9 +109,7 @@ func invalidateLauncherCache() {
 	lastPathScan.Lock()
 	lastPathScan.got = nil
 	lastPathScan.Unlock()
-	probeCache.Lock()
-	probeCache.epoch++
-	probeCache.Unlock()
+	mprobe.DefaultLauncherCache.BumpEpoch()
 }
 
 // launcherScript lists the login shell's launchers in one go (sourcing ~/.zshrc takes a while): what the
@@ -268,16 +271,12 @@ func (n *Node) shellLaunchers(ctx context.Context, refresh ...bool) ([]proto.Lau
 		current = discovery{list: list, generation: launcherCache.generation, scanSeq: scanSeq, invalidated: inv, published: published}
 		launcherCache.Unlock()
 		if published && len(evictProbe) > 0 {
-			probeCache.Lock()
-			for name := range evictProbe {
-				evictProbeCacheLocked(name)
-			}
-			probeCache.Unlock()
+			mprobe.DefaultLauncherCache.EvictMany(slices.Sorted(maps.Keys(evictProbe)))
 		}
 		return current, nil
 	}
 	entered, _ := ctx.Value(launcherFetchObserverKey{}).(func())
-	return nodekit.WaitSingleflightRefresh(ctx, &launcherCache.fetch, "shell", entered, read,
+	return mprobe.WaitSingleflightRefresh(ctx, &launcherCache.fetch, "shell", entered, read,
 		func(err error) ([]proto.Launcher, error, bool) {
 			if forced {
 				return nil, err, false
@@ -699,35 +698,7 @@ func (n *Node) managedInferLaunchers() []proto.Launcher {
 	if n == nil {
 		return nil
 	}
-	n.managed.mu.Lock()
-	if n.managed.infer == nil && len(n.managed.byID) > 0 {
-		n.managed.infer = buildManagedInferLaunchers(n.managed.byID)
-	}
-	out := n.managed.infer
-	n.managed.mu.Unlock()
-	return out
-}
-
-func buildManagedInferLaunchers(byID map[string]proto.ManagedLauncher) []proto.Launcher {
-	if len(byID) == 0 {
-		return nil
-	}
-	home := userHome()
-	out := make([]proto.Launcher, 0, len(byID))
-	for _, l := range byID {
-		if a := l.AgentType(); a != "" && a != "claude" {
-			continue
-		}
-		pm, _ := providerModel(l, l.Model)
-		out = append(out, proto.Launcher{
-			Name:      l.Name,
-			BaseURL:   managedBaseURL(l),
-			Model:     sdkModel(l, l.Model, pm),
-			ConfigDir: shellcmd.LiteralPath(providerEnv(l, "", "", false)["CLAUDE_CONFIG_DIR"], home),
-		})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	return n.managed.Infer()
 }
 
 // normalizeConfigDir canonicalizes a config directory path for comparison, expanding ~ / $HOME and resolving
@@ -963,4 +934,308 @@ func parseLaunchers(out string) []proto.Launcher {
 		list = append(list, l)
 	}
 	return list
+}
+
+func (n *Node) launcherUsageWindows(ctx context.Context, params json.RawMessage) (any, error) {
+	return n.usageSnapshot(), nil
+}
+
+type launchersListParams struct {
+	CacheOnly bool   `json:"cache_only"`
+	Host      string `json:"host"`
+	Refresh   bool   `json:"refresh"`
+	Source    string `json:"source"`
+}
+
+func (n *Node) launchersList(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launchersListParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	if p.Source == proto.ExternalLauncherSource {
+		return n.externalLauncherList(ctx, p.Refresh)
+	}
+	if p.Host != "" {
+		// What a start in that host can run (the manager's New Agent and its starts, #8140): where it is an engine
+		// runtime that runs only its own launchers, its providers and what starts elsewhere whatever the host.
+		if h := n.exclusiveRuntime(withStartHost(ctx, p.Host)); h != nil {
+			ls := n.withAgyProfileLaunchers(n.engineHostLaunchers(h))
+			if withDesktop, added := n.withDesktopLauncher(ls); added {
+				ls = withDesktop
+			}
+			if withApp, added := n.withCodexAppLauncher(ls); added {
+				ls = withApp
+			}
+			return agentexec.LauncherListReply{Launchers: typedLaunchers(ls, n.driverRegistry), Host: p.Host, HostRuntime: true}, nil
+		}
+	}
+	forced := p.Refresh
+	cacheOnly := p.CacheOnly && !forced && p.Host == "" && p.Source == ""
+	var ls []proto.Launcher
+	var err error
+	launcherCache.Lock()
+	// An edited startup file clears at like an invalidation: that list is wrong, not just old.
+	if !forced && (cacheOnly || launcherListFreshLocked(time.Now()) || !launcherCache.at.IsZero()) {
+		ls = launcherCache.list
+	}
+	launcherCache.Unlock()
+	if ls == nil && !cacheOnly { // only a refresh, or no usable list yet, waits for the login shell
+		ls, err = n.shellLaunchers(ctx, forced)
+	} else if !cacheOnly { // an expired list is answered at once and read again in the background
+		ls, _ = n.cachedLaunchersWithSettings()
+	}
+	// Ordinary pickers keep independently usable overlays when shell discovery fails, marking the reply partial.
+	// Forced recovery reads retain the error: a partial catalog is not fresh evidence that an alias disappeared.
+	shellListMissing := ls == nil
+	ls = n.withAgyProfileLaunchers(ls)
+	overlay := slices.ContainsFunc(ls, func(l proto.Launcher) bool { return l.Source == agyProfileSource })
+	if bl := n.runtimes.launchers(); len(bl) > 0 {
+		ls, overlay = n.withRuntimeQuotaScopes(n.runtimes.withShell(bl, ls)), true
+	}
+	if !cacheOnly { // Desktop executable discovery can run through the login shell.
+		if withDesktop, added := n.withDesktopLauncher(ls); added {
+			ls, overlay = withDesktop, true
+		}
+		if withApp, added := n.withCodexAppLauncher(ls); added {
+			ls, overlay = withApp, true
+		}
+	}
+	partial, err := agentexec.ResolveLauncherListOutcome(err, shellListMissing, forced, overlay)
+	shell, rcFile := launcherShell()
+	launchers := typedLaunchers(usagequota.LauncherQuotaScopes(cursor.WithAssistantCap(n.withManagedCodexReadonly(ls), n.cursorAssistantCapable()), realPath), n.driverRegistry)
+	return agentexec.LauncherListReply{Launchers: launchers, Shell: shell, RCFile: rcFile, Host: p.Host, Partial: partial}, err
+}
+
+func (n *Node) launchersManaged(ctx context.Context, params json.RawMessage) (any, error) {
+	var c struct {
+		Launchers []proto.ManagedLauncher `json:"launchers"`
+	}
+	if err := json.Unmarshal(params, &c); err != nil {
+		return nil, err
+	}
+	n.setManaged(c.Launchers)
+	return map[string]any{"ok": true}, nil
+}
+
+func (n *Node) launchersCatalog(ctx context.Context, params json.RawMessage) (any, error) {
+	var c struct {
+		Launchers []proto.ManagedLauncher `json:"launchers"`
+	}
+	if err := json.Unmarshal(params, &c); err != nil {
+		return nil, err
+	}
+	n.setCatalog(c.Launchers)
+	return map[string]any{"ok": true}, nil
+}
+
+func (n *Node) launchersOwnService(ctx context.Context, params json.RawMessage) (any, error) {
+	var a struct {
+		Agent string `json:"agent"`
+	}
+	_ = json.Unmarshal(params, &a)
+	return n.OwnService(ctx, a.Agent), nil
+}
+
+type launchersModelCheckParams struct {
+	Configured   bool                      `json:"configured"`
+	Host         string                    `json:"host"`
+	Model        string                    `json:"model"`
+	Name         string                    `json:"name"`
+	Orchestrator *proto.OrchestratorConfig `json:"orchestrator"`
+	Purpose      string                    `json:"purpose"`
+	SessionID    string                    `json:"session_id"`
+}
+
+func (n *Node) launchersModelCheck(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launchersModelCheckParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	if err := n.runnableLauncher(ctx, p.Name, p.Configured); err != nil {
+		return nil, err
+	}
+	probeCtx := withLauncherPurpose(withStartHost(ctx, p.Host), p.Purpose)
+	roles := p.Orchestrator.Normalized()
+	out := map[string]any{"agent": ""}
+	if p.Model != "" || roles == nil {
+		agent, err := n.launcherModelCheck(probeCtx, p.Name, p.Model)
+		if err != nil {
+			return nil, err
+		}
+		out["agent"] = agent
+	}
+	if roles != nil {
+		checked, err := n.launcherOrchestratorCheck(probeCtx, p.Name, p.Model, p.SessionID, roles)
+		if err != nil {
+			return nil, err
+		}
+		out["orchestrator_checked"] = checked
+	}
+	return out, nil
+}
+
+func (n *Node) launchersZshrc(ctx context.Context, params json.RawMessage) (any, error) {
+	return n.zshrcLaunchers()
+}
+
+type launchersShowParams struct {
+	Name string `json:"name"`
+}
+
+func (n *Node) launchersShow(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launchersShowParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	def, err := n.launcherDefinition(ctx, p.Name)
+	return map[string]any{"definition": def}, err
+}
+
+type launchersCheckParams struct {
+	AssistantTurn bool   `json:"assistant_turn"`
+	ConfigDir     string `json:"config_dir"`
+	Conversation  string `json:"conversation"`
+	Effort        string `json:"effort"`
+	Host          string `json:"host"`
+	Model         string `json:"model"`
+	Name          string `json:"name"`
+	Purpose       string `json:"purpose"`
+	RefreshQuota  bool   `json:"refresh_quota"`
+}
+
+func (n *Node) launchersCheck(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launchersCheckParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	return n.launcherCheckWith(withLauncherPurpose(withStartHost(ctx, p.Host), p.Purpose), p.Name, launcherCheckOpts{model: p.Model,
+		refreshQuota: p.RefreshQuota, assistantTurn: p.AssistantTurn, effort: p.Effort, conversation: p.Conversation, configDir: p.ConfigDir}), nil
+}
+
+type launcherClaudeAuthStatusParams struct {
+	ConfigDir    string `json:"config_dir"`
+	Conversation string `json:"conversation"`
+	Name         string `json:"name"`
+	Purpose      string `json:"purpose"`
+}
+
+func (n *Node) launcherClaudeAuthStatus(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launcherClaudeAuthStatusParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	return n.claudeAuthStatusWith(ctx, p.Name, claudeAuthOpts{purpose: p.Purpose, conversation: p.Conversation, configDir: p.ConfigDir})
+}
+
+type launchersRepairParams struct {
+	Action string `json:"action"`
+	Name   string `json:"name"`
+}
+
+func (n *Node) launchersRepair(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launchersRepairParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	if err := n.runnableLauncher(ctx, p.Name, false); err != nil {
+		return nil, err
+	}
+	return n.launcherRepair(ctx, p.Name, p.Action)
+}
+
+type launchersProbeParams struct {
+	Configured bool   `json:"configured"`
+	Name       string `json:"name"`
+}
+
+func (n *Node) launchersProbe(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launchersProbeParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	if err := n.runnableLauncher(ctx, p.Name, p.Configured); err != nil {
+		return nil, err
+	}
+	d, _ := n.launcherProbeCached(ctx, p.Name)
+	return map[string]any{"detail": d}, nil
+}
+
+type launchersModelsParams struct {
+	AgentType  string `json:"agent_type"`
+	Configured bool   `json:"configured"`
+	Host       string `json:"host"`
+	Name       string `json:"name"`
+	Purpose    string `json:"purpose"`
+	Refresh    bool   `json:"refresh"`
+}
+
+func (n *Node) launchersModels(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launchersModelsParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	if proto.IsExternalLauncher(p.Name) {
+		return n.externalLauncherModels(ctx, p.Name, p.Refresh)
+	}
+	if !p.Configured && p.AgentType == "" && !n.knownLauncher(ctx, p.Name) { // either: the hub vouches, from hub.json
+		return nil, fmt.Errorf("unknown launcher %q", p.Name)
+	}
+	modelCtx := withLauncherPurpose(withStartHost(ctx, p.Host), p.Purpose) // in that host (#8140)
+	res, err := n.launcherModels(modelCtx, p.Name, p.AgentType, p.Refresh)
+	if err == nil && res.Agent == "codex" && n.terminalStartSpeedSupported(modelCtx, p.Name) {
+		_, res.SupportsStartServiceTier = n.codexLauncher(modelCtx, p.Name)
+	}
+	return res, err
+}
+
+type launchersHttpParams struct {
+	Configured bool           `json:"configured"`
+	HTTP       *quota.Request `json:"http,omitempty"`
+	Name       string         `json:"name"`
+}
+
+func (n *Node) launchersHttp(ctx context.Context, params json.RawMessage) (any, error) {
+	var p launchersHttpParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+	}
+	if err := n.runnableLauncher(ctx, p.Name, p.Configured); err != nil {
+		return nil, err
+	}
+	return n.launcherHTTP(ctx, p.Name, p.HTTP)
+}
+
+func init() {
+	nodeRequest("usage.windows", (*Node).launcherUsageWindows)
+	nodeRequest("launchers.list", (*Node).launchersList)
+	nodeRequest("launchers.managed", (*Node).launchersManaged)
+	nodeRequest("launchers.catalog", (*Node).launchersCatalog)
+	nodeRequest("launchers.own_service", (*Node).launchersOwnService)
+	nodeRequest("launchers.model.check", (*Node).launchersModelCheck)
+	nodeRequest("launchers.zshrc", (*Node).launchersZshrc)
+	nodeRequest("launchers.show", (*Node).launchersShow)
+	nodeRequest("launchers.check", (*Node).launchersCheck)
+	nodeRequest("claude.auth_status", (*Node).launcherClaudeAuthStatus)
+	nodeRequest("launchers.repair", (*Node).launchersRepair)
+	nodeRequest("launchers.probe", (*Node).launchersProbe)
+	nodeRequest("launchers.models", (*Node).launchersModels)
+	nodeRequest("launchers.http", (*Node).launchersHttp)
 }

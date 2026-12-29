@@ -91,13 +91,11 @@ func (n *Node) agyCandidateDataRoots() []string {
 		raw = append(raw, agyswarm.DataDirFromEnvMap(env))
 	}
 	launcherCache.Unlock()
-	n.managed.mu.Lock()
-	for _, l := range n.managed.byID {
+	for _, l := range n.managed.CatalogEntries() {
 		if l.AgentType() == agyAgent {
 			raw = append(raw, agyswarm.DataDirFromEnvSlice(managedEnv(l)))
 		}
 	}
-	n.managed.mu.Unlock()
 	if profiles, err := loadAgyProfiles(n.home); err == nil {
 		for _, p := range profiles {
 			if p.Enabled {

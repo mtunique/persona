@@ -357,20 +357,12 @@ func (n *Node) hasExplicitClaudeDefaultProfile(defaultUserDir string) bool {
 		}
 		d.mu.Unlock()
 	}
-	n.managed.mu.Lock()
-	for id, l := range n.managed.byID {
-		if l.Withheld {
-			if pulled, ok := n.managed.full[id]; ok && pulled.Rev == l.Rev {
-				l = pulled
-			}
-		}
+	for _, l := range n.managed.Entries() {
 		for _, kv := range launcherEnvVars(l.Env) {
 			if kv[0] == "CLAUDE_CONFIG_DIR" && matchesDefault(kv[1]) {
-				n.managed.mu.Unlock()
 				return true
 			}
 		}
 	}
-	n.managed.mu.Unlock()
 	return false
 }

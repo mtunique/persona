@@ -913,10 +913,10 @@ func (a *planHostAdapter) ResolveFamily(ctx context.Context, launcher string) (s
 	return string(plan.Adapter.Family), nil
 }
 func (a *planHostAdapter) ManagedLauncher(name string) (proto.ManagedLauncher, bool) {
-	return a.n.managedLauncher(name)
+	return a.n.managed.Launcher(name)
 }
 func (a *planHostAdapter) CachedLauncherModel(name string) string {
-	if l, ok := a.n.managedLauncher(name); ok {
+	if l, ok := a.n.managed.Launcher(name); ok {
 		return l.Model
 	}
 	launcherCache.Lock()

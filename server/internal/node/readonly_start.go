@@ -78,7 +78,7 @@ func (n *Node) agyPlanStartAllowed(ctx context.Context, launcher string, argv []
 	if panebind.AgyPlanArgvConflict(strings.Fields(n.agyPaneLauncherQ(launcher, localShellQuote))) {
 		return false
 	}
-	if l, ok := n.managedLauncher(launcher); ok {
+	if l, ok := n.managed.Launcher(launcher); ok {
 		return !panebind.AgyPlanArgvConflict(l.Args) && !n.agyCanonicalShellOverridden(ctx)
 	}
 	if launcher == "" || launcher == agyAgent || strings.HasPrefix(launcher, agyProfilePrefix) {
@@ -88,7 +88,7 @@ func (n *Node) agyPlanStartAllowed(ctx context.Context, launcher string, argv []
 }
 
 func (n *Node) codexArgvScriptReadonlyUnsupported(launcher string, argv []string) bool {
-	if _, managed := n.managedLauncher(launcher); managed {
+	if _, managed := n.managed.Launcher(launcher); managed {
 		return false
 	}
 	return nodekit.CodexArgvScriptReadonlyUnsupported(launcher, nodekit.CodexShimArgv(argv, n.cachedScriptLauncher("codex")), n.bin, codexCLIExecutable, codexPathReadonlyUnsupported,
@@ -101,7 +101,7 @@ func (n *Node) codexReadonlyArgs(launcher string, argv []string, mode string) ([
 	if !codexModeIsReadOnly(mode) {
 		return argv, nil
 	}
-	if l, ok := n.managedLauncher(launcher); ok {
+	if l, ok := n.managed.Launcher(launcher); ok {
 		// Managed arguments are prepended later by `personad launch`; checking its wrapper argv alone misses them.
 		if codexReadonlyConflict(l.Args) {
 			return nil, n.codexReadonlyRefusal(launcher, "", "")
@@ -130,7 +130,7 @@ func (n *Node) codexReadonlyRefusal(launcher, reason, script string) error {
 		if name == launcher || len(argv) == 0 || codexReadonlyConflict(argv) {
 			continue
 		}
-		if l, ok := n.managedLauncher(name); ok && (l.Withheld || l.AgentType() != "codex" || codexReadonlyConflict(l.Args)) {
+		if l, ok := n.managed.Launcher(name); ok && (l.Withheld || l.AgentType() != "codex" || codexReadonlyConflict(l.Args)) {
 			continue
 		}
 		if n.codexArgvScriptReadonlyUnsupported(name, argv) {
@@ -151,12 +151,10 @@ func (n *Node) codexReadonlyRefusal(launcher, reason, script string) error {
 
 // withManagedCodexReadonly reports managed conflicts from the node's catalog without pulling credentials.
 func (n *Node) withManagedCodexReadonly(list []proto.Launcher) []proto.Launcher {
-	n.managed.mu.Lock()
-	defer n.managed.mu.Unlock()
 	var blocked []string
-	for name, l := range n.managed.byID {
+	for _, l := range n.managed.CatalogEntries() {
 		if l.AgentType() == "codex" && codexReadonlyConflict(l.Args) {
-			blocked = append(blocked, name)
+			blocked = append(blocked, l.Name)
 		}
 	}
 	if len(blocked) == 0 {

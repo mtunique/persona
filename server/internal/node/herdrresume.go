@@ -62,7 +62,7 @@ func (n *Node) herdrCodexLauncher(name string, q func(string) string) string {
 	words := launcherCache.codex[name]
 	launcherCache.Unlock()
 	managed := ""
-	if _, ok := n.managedLauncher(name); ok {
+	if _, ok := n.managed.Launcher(name); ok {
 		managed = q(n.bin) + " launch " + q(name)
 	}
 	return codexstart.RestoreLauncher(name, words, managed, q)
@@ -302,7 +302,7 @@ func (d resumeBuildDeps) RefuseBareResumeArgv() []string {
 	return launchhook.RefuseBareResumeArgv()
 }
 func (d resumeBuildDeps) IsManagedLauncher(name string) bool {
-	_, ok := d.n.managedLauncher(name)
+	_, ok := d.n.managed.Launcher(name)
 	return ok
 }
 

@@ -170,7 +170,7 @@ func codexWrapperProbeFn(path, home string) (string, string, map[string]string, 
 	if err != nil {
 		return "", "", nil, nil, false, false, false
 	}
-	return sp.Agent, sp.program, sp.Env, sp.Args, sp.envUnknown, codexOnRemote(sp.Args) || codexScriptHasRemote(path, home), true
+	return sp.Agent, sp.Program, sp.Env, sp.Args, sp.EnvUnknown, codexOnRemote(sp.Args) || codexScriptHasRemote(path, home), true
 }
 
 func (n *Node) codexCanonicalBin() string {
@@ -249,8 +249,8 @@ func (n *Node) codexResumeLauncher(ctx context.Context, launcher string) string 
 		}
 		if path != "" && path != n.bin && !codexCLIExecutable(path) {
 			p, err := scriptProbeIn(path, n.home, nil)
-			if err != nil || p.Agent != "codex" || p.envUnknown || p.Env["CODEX_HOME"] != "" || codexOnRemote(p.Args) || codexScriptHasRemote(path, n.home) ||
-				!nodekit.CodexWrapperChainSafeForDefaultHome(path, p.program, n.codexLookupPATH(), n.home, codexCLIExecutable, codexWrapperProbeFn) {
+			if err != nil || p.Agent != "codex" || p.EnvUnknown || p.Env["CODEX_HOME"] != "" || codexOnRemote(p.Args) || codexScriptHasRemote(path, n.home) ||
+				!nodekit.CodexWrapperChainSafeForDefaultHome(path, p.Program, n.codexLookupPATH(), n.home, codexCLIExecutable, codexWrapperProbeFn) {
 				return fallback()
 			}
 		}

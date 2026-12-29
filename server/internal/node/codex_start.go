@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codextakeover"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/launchhook"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
@@ -63,7 +64,7 @@ func (n *Node) codexArgv(launcher string) ([]string, bool) {
 	if ok {
 		return append([]string(nil), words...), true
 	}
-	if m, ok := n.managedLauncher(launcher); ok && m.AgentType() == "codex" {
+	if m, ok := n.managed.Launcher(launcher); ok && m.AgentType() == "codex" {
 		return []string{n.bin, "launch", launcher}, true
 	}
 	if launcher == "codex" {
@@ -102,7 +103,7 @@ func (n *Node) codexFunctionLauncher(ctx context.Context, launcher string, probe
 	if launcher == "claude" {
 		return nil
 	}
-	if _, managed := n.managedLauncher(launcher); managed {
+	if _, managed := n.managed.Launcher(launcher); managed {
 		return nil
 	}
 	if _, ok := n.codexArgv(launcher); ok {
@@ -112,11 +113,9 @@ func (n *Node) codexFunctionLauncher(ctx context.Context, launcher string, probe
 	if probe {
 		d, _ = n.launcherProbeCached(ctx, launcher)
 	} else {
-		probeCache.Lock()
-		if at, ok := probeCache.at[launcher]; ok && time.Since(at) < 10*time.Minute {
-			d = probeCache.got[launcher]
+		if cached, ok := mprobe.DefaultLauncherCache.FreshDetail(launcher, 10*time.Minute); ok {
+			d = cached
 		}
-		probeCache.Unlock()
 	}
 	if d.Error != "" {
 		return fmt.Errorf("launcher %q probe did not answer; refusing to start a session: %s", launcher, d.Error)
@@ -137,7 +136,7 @@ const codexBypassEnv = "PERSONA_CODEX_BYPASS_PERMISSIONS"
 // codexBypassArgv is launcher's words argv with the flag that runs Codex without approvals or sandbox, for a start in
 // bypassPermissions: a managed launcher whose own arguments end in "--" gets it through Launch (codexBypassEnv).
 func (n *Node) codexBypassArgv(launcher string, argv []string) []string {
-	if managed, ok := n.managedLauncher(launcher); ok && len(argv) >= 3 && slices.Equal(argv[:3], []string{n.bin, "launch", launcher}) {
+	if managed, ok := n.managed.Launcher(launcher); ok && len(argv) >= 3 && slices.Equal(argv[:3], []string{n.bin, "launch", launcher}) {
 		// Only this wrapper executes managed Args; a same-name shell alias takes precedence.
 		args := append(slices.Clone(managed.Args), argv[3:]...)
 		if len(codexstart.BypassArgs(args, codexstart.ValueFlags)) == len(args) {
@@ -530,7 +529,7 @@ func (n *Node) codexScriptRemote(launcher string, argv []string) bool {
 }
 
 func (n *Node) codexWrapperDoubt(launcher string, argv []string, readOnly bool) (reason, where string) {
-	if _, managed := n.managedLauncher(launcher); managed {
+	if _, managed := n.managed.Launcher(launcher); managed {
 		return "", ""
 	}
 	return nodekit.CodexWrapperDoubt(launcher, argv, n.bin, n.home, scriptMaxSize, readOnly, codexCLIExecutable,
@@ -540,7 +539,7 @@ func (n *Node) codexWrapperDoubt(launcher string, argv []string, readOnly bool) 
 
 func (n *Node) codexScriptProgram(path string) (string, string, bool) {
 	sp, err := scriptProbeIn(path, n.home, nil)
-	return sp.Agent, sp.program, err == nil
+	return sp.Agent, sp.Program, err == nil
 }
 
 // waitCodexThread matches the CLI argument against a fresh rollout in the launch directory.

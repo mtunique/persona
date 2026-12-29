@@ -180,7 +180,7 @@ func (n *Node) agentKindOf(name, given string) string {
 	if given != "" {
 		return given
 	}
-	if m, ok := n.managedLauncher(name); ok {
+	if m, ok := n.managed.Launcher(name); ok {
 		return m.AgentType()
 	}
 	launcherCache.Lock()

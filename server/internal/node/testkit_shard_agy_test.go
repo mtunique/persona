@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agygeminidir"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -430,16 +431,8 @@ func setupFakeAgyWarm(t *testing.T, extraEnv map[string]string) *fakeAgyWarmFixt
 	launcherCache.Lock()
 	launcherCache.list = []proto.Launcher{{Name: "agy", Source: "zshrc", Agent: "agy"}}
 	launcherCache.Unlock()
-	probeCache.Lock()
-	oldAt, oldGot := probeCache.at, probeCache.got
-	probeCache.at = map[string]time.Time{"agy": time.Now()}
-	probeCache.got = map[string]proto.LauncherDetail{"agy": {Agent: "agy"}}
-	probeCache.Unlock()
-	t.Cleanup(func() {
-		probeCache.Lock()
-		probeCache.at, probeCache.got = oldAt, oldGot
-		probeCache.Unlock()
-	})
+	mprobe.DefaultLauncherCache.ForTestSet("agy", time.Now(), &proto.LauncherDetail{Agent: "agy"})
+	t.Cleanup(func() { mprobe.DefaultLauncherCache.ForTestSet("agy", time.Time{}, nil) })
 	realAgy := filepath.Join(home, ".gemini", "antigravity-cli")
 	mkdir(t, realAgy)
 	writeFile(t, filepath.Join(realAgy, "antigravity-oauth-token"), "tok-v1")

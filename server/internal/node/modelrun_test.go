@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agygeminidir"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -451,11 +452,8 @@ func TestModelRunCodexQuotaAndRateLimitOnBash(t *testing.T) {
 	launcherCache.Lock()
 	launcherCache.list = []proto.Launcher{{Name: "codex", Source: "zshrc", Agent: "codex"}}
 	launcherCache.Unlock()
-	probeCache.Lock()
-	oldAt, oldGot := probeCache.at, probeCache.got
-	probeCache.at, probeCache.got = map[string]time.Time{"codex": time.Now()}, map[string]proto.LauncherDetail{"codex": {Agent: "codex"}}
-	probeCache.Unlock()
-	t.Cleanup(func() { probeCache.Lock(); probeCache.at, probeCache.got = oldAt, oldGot; probeCache.Unlock() })
+	mprobe.DefaultLauncherCache.ForTestSet("codex", time.Now(), &proto.LauncherDetail{Agent: "codex"})
+	t.Cleanup(func() { mprobe.DefaultLauncherCache.ForTestSet("codex", time.Time{}, nil) })
 
 	for _, tc := range []struct {
 		name, script, wantCode, wantSubstr string
@@ -1304,11 +1302,8 @@ func fakeModelRunCLIHome(t *testing.T, bin, agent, script string) string {
 	launcherCache.Lock()
 	launcherCache.list = []proto.Launcher{{Name: bin, Source: "zshrc", Agent: agent}}
 	launcherCache.Unlock()
-	probeCache.Lock()
-	oldAt, oldGot := probeCache.at, probeCache.got
-	probeCache.at, probeCache.got = map[string]time.Time{bin: time.Now()}, map[string]proto.LauncherDetail{bin: {Agent: agent}}
-	probeCache.Unlock()
-	t.Cleanup(func() { probeCache.Lock(); probeCache.at, probeCache.got = oldAt, oldGot; probeCache.Unlock() })
+	mprobe.DefaultLauncherCache.ForTestSet(bin, time.Now(), &proto.LauncherDetail{Agent: agent})
+	t.Cleanup(func() { mprobe.DefaultLauncherCache.ForTestSet(bin, time.Time{}, nil) })
 	return home
 }
 

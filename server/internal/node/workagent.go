@@ -68,7 +68,7 @@ func (n *Node) isAgyRemoteCLI(name string, discover bool) bool {
 	if name != agyRemoteCLILauncher || proto.IsExternalLauncher(name) {
 		return false
 	}
-	if _, ok := n.managedLauncher(name); ok {
+	if _, ok := n.managed.Launcher(name); ok {
 		return false
 	}
 	launcherCache.Lock()
@@ -92,7 +92,7 @@ func (n *Node) isAgyRemoteCLI(name string, discover bool) bool {
 // launcherRemoteAgent: the listed launcher name runs agy on remote agents (proto.Launcher.RemoteAgent). A launcher
 // managed in Persona is listed by the hub, not this discovery, and is never one, whatever a row of its name says.
 func (n *Node) launcherRemoteAgent(name string) bool {
-	if _, ok := n.managedLauncher(name); ok {
+	if _, ok := n.managed.Launcher(name); ok {
 		return false
 	}
 	launcherCache.Lock()
@@ -163,7 +163,7 @@ func agyEffortModel(model, effort string) string {
 func (n *Node) agyPaneStartModel(ctx context.Context, launcher, model, effort string) (string, error) {
 	managedModel := ""
 	if !shellLauncherNames()[launcher] {
-		if managed, ok := n.managedLauncher(launcher); ok {
+		if managed, ok := n.managed.Launcher(launcher); ok {
 			managedModel = managed.Model
 		}
 	}

@@ -108,15 +108,12 @@ func fingerprintFields(m modelExecution, turn bool) modelExecution {
 func (n *Node) fingerprintOf(launcher string, m modelExecution, turn bool) string {
 	model := m.Model
 	m = fingerprintFields(m, turn)
-	l, ok := n.managedCatalog(launcher)
+	l, ok := n.managed.Catalog(launcher)
 	return modelswitch.FingerprintBytes(m.Execution, model, l, ok)
 }
 func (n *Node) catalogFingerprint(launcher string) string {
-	l, ok := n.managedCatalog(launcher)
+	l, ok := n.managed.Catalog(launcher)
 	return modelswitch.CatalogFingerprintBytes(l, ok)
-}
-func modelStartKey(l proto.ManagedLauncher, model string) []byte {
-	return modelswitch.ModelStartKey(l, model)
 }
 func (n *Node) processKeyDiff(launcher string, before, after modelExecution) string {
 	b, a := fingerprintFields(before, false), fingerprintFields(after, false)
@@ -126,7 +123,7 @@ func (n *Node) processKeyDiff(launcher string, before, after modelExecution) str
 	if names, changed := nodekit.ChangedFields(b, a); changed {
 		return "execution_fields" + names
 	}
-	l, ok := n.managedCatalog(launcher)
+	l, ok := n.managed.Catalog(launcher)
 	return modelswitch.ProcessKeyDiffCategory(b.Execution, a.Execution, b.Fingerprint, a.Fingerprint, "", l, ok)
 }
 func executionOption(options []modelExecution) modelExecution {

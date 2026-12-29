@@ -22,6 +22,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -49,7 +50,7 @@ func TestReadOnlyCommandsLeaveNothingRunning(t *testing.T) {
 		"start check":         func(ctx context.Context) { _, _ = n.workSessionOptions(ctx, "claude", "", "", false, false) },
 		"lark login PATH":     func(ctx context.Context) { larkShellOutput(ctx, "true") },
 		"herdr path":          func(ctx context.Context) { herdr.Binary(ctx, "no-such-herdr", herdrBinaryDeps{}) },
-		"shell environment":   func(ctx context.Context) { _, _ = shellEnvProbe(ctx) },
+		"shell environment":   func(ctx context.Context) { _, _ = mprobe.ShellEnvProbe(ctx, runLoginShellOutput) },
 		"launcher probe":      func(ctx context.Context) { _, _ = n.launcherProbe(ctx, "mine") },
 		"codex run probe":     func(ctx context.Context) { _, _ = n.codexRunProbe(ctx, "codex") },
 		"codex path":          func(ctx context.Context) { n.codexStartCLI(ctx, []string{"codex"}, nil, nil, home) },

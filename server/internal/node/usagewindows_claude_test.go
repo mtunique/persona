@@ -867,9 +867,9 @@ func TestClaudeConfigPathForDirDistinguishesExplicitDefaultProfile(t *testing.T)
 	// 3. Managed launcher explicitly sets CLAUDE_CONFIG_DIR=~/.claude while ~/.claude.json exists:
 	//    ambiguous, must NOT label from ~/.claude.json.
 	nLauncher, defaultDir3 := setup(t, true, false)
-	nLauncher.managed.byID = map[string]proto.ManagedLauncher{
+	setManagedEntries(nLauncher, map[string]proto.ManagedLauncher{
 		"explicit-default": {Name: "explicit-default", Env: "CLAUDE_CONFIG_DIR=" + defaultDir3},
-	}
+	})
 	foundLauncher := nLauncher.collectUsageWindowsWithClaudeDirs(now, nil, []string{defaultDir3})
 	if got := foundLauncher["claude:claude.json"]; got.Plan != "" || got.Name != "Claude" {
 		t.Fatalf("managed launcher CLAUDE_CONFIG_DIR=~/.claude guessed %+v, want empty plan", got)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -226,31 +227,17 @@ func TestSegmentCheckResolvesDiscoveredShellWrappersAndFailsClosed(t *testing.T)
 		launcherCache.Unlock()
 	})
 
-	probeCache.Lock()
-	prevProbeAt := map[string]time.Time{}
-	prevProbeGot := map[string]proto.LauncherDetail{}
-	for _, name := range []string{"shell-claude-wrap", "shell-codex-wrap", "shell-pi-wrap", "shell-cursor-probed", "unregistered-unknown"} {
-		if at, ok := probeCache.at[name]; ok {
-			prevProbeAt[name] = at
-			prevProbeGot[name] = probeCache.got[name]
-		}
-		probeCache.at[name] = now
-		probeCache.got[name] = proto.LauncherDetail{Error: "probe failed"}
+	probeNames := []string{"shell-claude-wrap", "shell-codex-wrap", "shell-pi-wrap", "shell-cursor-probed", "unregistered-unknown"}
+	restoreProbe := map[string]func(){}
+	for _, name := range probeNames {
+		restoreProbe[name] = mprobe.DefaultLauncherCache.ForTestSet(name, now, &proto.LauncherDetail{Error: "probe failed"})
 	}
-	probeCache.got["shell-cursor-probed"] = proto.LauncherDetail{Agent: "cursor"}
-	probeCache.Unlock()
+	restoreCursor := mprobe.DefaultLauncherCache.ForTestSet("shell-cursor-probed", now, &proto.LauncherDetail{Agent: "cursor"})
 	t.Cleanup(func() {
-		probeCache.Lock()
-		for _, name := range []string{"shell-claude-wrap", "shell-codex-wrap", "shell-pi-wrap", "shell-cursor-probed", "unregistered-unknown"} {
-			if at, ok := prevProbeAt[name]; ok {
-				probeCache.at[name] = at
-				probeCache.got[name] = prevProbeGot[name]
-			} else {
-				delete(probeCache.at, name)
-				delete(probeCache.got, name)
-			}
+		for _, restore := range restoreProbe {
+			restore()
 		}
-		probeCache.Unlock()
+		restoreCursor()
 	})
 
 	for _, tc := range []struct {

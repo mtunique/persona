@@ -176,9 +176,9 @@ func TestInferLauncherPrefersManagedMatchOverCachedConfigDir(t *testing.T) {
 		bySession: map[string]procEnv{id: {BaseURL: gateway, Model: model, ConfigDir: profile}},
 		scanned:   time.Now(),
 	}}
-	n.managed.byID = map[string]proto.ManagedLauncher{
+	setManagedEntries(n, map[string]proto.ManagedLauncher{
 		"managed": {Name: "managed", BaseURL: gateway, Model: model},
-	}
+	})
 
 	shellLaunchersOf(t,
 		proto.Launcher{Name: "shell-profile", BaseURL: gateway, Model: "shell-model", ConfigDir: profile},

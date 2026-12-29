@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
@@ -123,11 +124,11 @@ func (g gatewayPort) ManagedConfigDir(managed proto.ManagedLauncher) string {
 }
 func (g gatewayPort) LauncherEnvVars(raw string) [][2]string { return launcherEnvVars(raw) }
 func (g gatewayPort) EffectiveEnv(probe any, ownSettings, configDir, cwd, home, key string) string {
-	p, _ := probe.(Probe)
+	p, _ := probe.(mprobe.Probe)
 	return claudeEffectiveEnv(p, ownSettings, configDir, cwd, home, key)
 }
 func (g gatewayPort) Endpoint(probe any, ownSettings, configDir, cwd, home string) string {
-	p, _ := probe.(Probe)
+	p, _ := probe.(mprobe.Probe)
 	endpoint, _ := claudeEndpoint(p, ownSettings, configDir, cwd, home)
 	return endpoint
 }
@@ -736,7 +737,7 @@ func (n *Node) stoppedClaudeLauncherOK(launcher string) bool {
 	if h, _ := n.startRuntime(launcher); h != nil {
 		return false
 	}
-	if l, ok := n.managedLauncher(launcher); ok {
+	if l, ok := n.managed.Launcher(launcher); ok {
 		a := l.AgentType()
 		return a == "" || a == "claude"
 	}

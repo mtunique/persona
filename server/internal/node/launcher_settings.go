@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/claudemodels"
 	"github.com/nwverse/persona/server/internal/node/localext/program"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -117,7 +118,7 @@ func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, sett
 		return "", "", err
 	}
 	if settings == "" {
-		if _, managed := n.managedLauncher(launcher); managed {
+		if _, managed := n.managed.Launcher(launcher); managed {
 			return "", "", errors.New("cannot prepare managed Claude dispatch settings")
 		}
 		settings = n.launcherOwnSettings(ctx, launcher)
@@ -140,7 +141,7 @@ func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, sett
 	var launcherDefault string
 	var disableSuffix bool
 	var preserveModelClears bool
-	if managed, ok := n.managedLauncher(launcher); ok {
+	if managed, ok := n.managed.Launcher(launcher); ok {
 		disableSuffix = managed.DisableOneMillionSuffix
 		launchEnv := managedEnv(managed)
 		defaults = managedClaudeModelDefaults(managed, launchEnv)
@@ -299,7 +300,7 @@ func managedClaudeLaunchOverrideFor(args, env []string, defaultModel string, def
 	if model == "" || isDefaultAlias(model) {
 		return args, env, nil
 	}
-	path, index := settingsArgIndex(args)
+	path, index := mprobe.SettingsArgIndex(args)
 	get := func(key string) string { return envValue(env, key) }
 	// Older nodes still send the launcher Model separately from its env. The settings main model may already have
 	// been rewritten by a previous start, and the launcher's Env may independently override ANTHROPIC_MODEL.
@@ -564,7 +565,7 @@ func (n *Node) claudeSettings(ctx context.Context, launcher, ours, cwd string, c
 }
 
 func (n *Node) mergeClaudeStartSettings(ctx context.Context, launcher, ours, cwd, worktreeCwd string, configDir ...string) string {
-	if m, ok := n.managedLauncher(launcher); ok && !m.Local {
+	if m, ok := n.managed.Launcher(launcher); ok && !m.Local {
 		// A managed launcher has no settings file of its own, but its gateway and key must beat the user's global
 		// settings env (another gateway): put them in ours.
 		if path, err := n.mergeManagedStartSettings(launcher, m, ours, worktreeCwd, configDir...); err != nil {
@@ -622,7 +623,7 @@ func (n *Node) launcherOwnSettings(ctx context.Context, launcher string) string 
 	if launcher == "" || launcher == "claude" {
 		return ""
 	}
-	if l, ok := n.managedLauncher(launcher); ok {
+	if l, ok := n.managed.Launcher(launcher); ok {
 		if l.Local {
 			return settingsArg(l.Args) // registered: ours would replace it unless merged (its script's is not seen)
 		}

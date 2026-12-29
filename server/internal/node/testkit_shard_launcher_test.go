@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Universal launcher helpers for every node compile shard. Mechanically split from the former
@@ -20,18 +22,13 @@ import (
 // probedLaunchers answers the launcher probe for these names (agent by name) for the test's length.
 func probedLaunchers(t *testing.T, agents map[string]string) {
 	t.Helper()
-	probeCache.Lock()
 	for name, agent := range agents {
-		probeCache.at[name], probeCache.got[name] = time.Now(), proto.LauncherDetail{Agent: agent}
+		mprobe.DefaultLauncherCache.ForTestSet(name, time.Now(), &proto.LauncherDetail{Agent: agent})
 	}
-	probeCache.Unlock()
 	t.Cleanup(func() {
-		probeCache.Lock()
 		for name := range agents {
-			delete(probeCache.at, name)
-			delete(probeCache.got, name)
+			mprobe.DefaultLauncherCache.ForTestSet(name, time.Time{}, nil)
 		}
-		probeCache.Unlock()
 	})
 }
 
@@ -173,18 +170,13 @@ func confirmedMissingFlag(err error) bool {
 // knownProbes keeps a start from running a login shell to look at launchers it does not know (codexFunctionLauncher).
 func knownProbes(t *testing.T, names ...string) {
 	t.Helper()
-	probeCache.Lock()
 	for _, name := range names {
-		probeCache.at[name], probeCache.got[name] = time.Now(), proto.LauncherDetail{Agent: "claude"}
+		mprobe.DefaultLauncherCache.ForTestSet(name, time.Now(), &proto.LauncherDetail{Agent: "claude"})
 	}
-	probeCache.Unlock()
 	t.Cleanup(func() {
-		probeCache.Lock()
 		for _, name := range names {
-			delete(probeCache.at, name)
-			delete(probeCache.got, name)
+			mprobe.DefaultLauncherCache.ForTestSet(name, time.Time{}, nil)
 		}
-		probeCache.Unlock()
 	})
 }
 

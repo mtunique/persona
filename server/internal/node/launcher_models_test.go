@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -898,9 +899,7 @@ func TestLauncherProbesOnlyRunKnownLaunchers(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	probeCache.Lock()
-	delete(probeCache.at, "notalauncher")
-	probeCache.Unlock()
+	mprobe.DefaultLauncherCache.ForTestSet("notalauncher", time.Time{}, nil)
 	ask := func(method, name string, configured bool) error {
 		params, _ := json.Marshal(map[string]any{"name": name, "model": "claude-opus-5-5", "configured": configured})
 		_, err := n.handle(context.Background(), method, params)

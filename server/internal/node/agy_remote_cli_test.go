@@ -217,12 +217,7 @@ _claude_launchers() { printf '%-26s%-40s%s\n' agy-remote-cli https://example.com
 func TestAgyRemoteCLIManagedLauncherOfTheName(t *testing.T) {
 	n, _ := testNode(t)
 	setLauncherList(t, []proto.Launcher{builtinAgyRemoteRow()})
-	n.managed.mu.Lock()
-	if n.managed.byID == nil {
-		n.managed.byID = map[string]proto.ManagedLauncher{}
-	}
-	n.managed.byID[agyRemoteCLILauncher] = proto.ManagedLauncher{Name: agyRemoteCLILauncher, Agent: agyAgent}
-	n.managed.mu.Unlock()
+	n.setManaged(append(n.managed.Entries(), proto.ManagedLauncher{Name: agyRemoteCLILauncher, Agent: agyAgent}))
 	if n.isAgyRemoteCLI(agyRemoteCLILauncher, true) || n.launcherRemoteAgent(agyRemoteCLILauncher) {
 		t.Fatal("a managed launcher took the built-in row's remote mark")
 	}
