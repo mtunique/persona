@@ -36,6 +36,8 @@ import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.generated.TodoSummary
 import persona.core.contracts.generated.TodoID
 import persona.core.domain.tasks.assistantEntries
+import persona.core.domain.tasks.blockedDecisionChoice
+import persona.core.domain.tasks.blockedViewAsk
 import persona.core.domain.tasks.isBlockedDecision
 import persona.core.domain.tasks.recheckDecision
 import persona.core.domain.tasks.requiresDecisionDetailReview
@@ -1855,12 +1857,13 @@ class TaskDomainSupportTest {
         assertEquals(listOf(riskAsk), switched.view?.asks)
         assertEquals("open", switched.view?.asks?.single()?.risk)
         assertTrue(requiresDecisionDetailReview(switched))
-        assertFalse(switchedWire.needsBoundedDetail(switched, detailed = true))
+        // The plan round has not been detailed yet, so the narrow poll still retries its detail read.
+        assertTrue(switchedWire.needsBoundedDetail(switched, detailed = true))
 
         val repeated = switchedWire.mergeInto(switched, "assistant")
         assertEquals(CoreTaskNeedsKind.Plan, repeated.needs?.kind)
         assertEquals(listOf(riskAsk), repeated.view?.asks)
-        assertFalse(switchedWire.needsBoundedDetail(repeated, detailed = true))
+        assertTrue(switchedWire.needsBoundedDetail(repeated, detailed = true))
 
         val switchedDetailRaw = raw(
             """
@@ -2086,6 +2089,901 @@ class TaskDomainSupportTest {
             id = "todo_ad1",
             phase = CoreTaskPhase.Working,
             updatedAt = decisionUpdatedAt,
+        ).mergeInto(detailed, "assistant")
+        assertNull(working.needs)
+        assertNull(working.view?.asks)
+    }
+
+    @Test fun blockedStepDecisionAskSurvivesLeadingNeedKindShiftAcrossNarrowPollAndDetail() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val stepRound = "2026-12-29T05:08:00Z"
+        val planSince = "2026-12-29T06:00:00Z"
+        val questionSince = "2026-12-29T06:30:00Z"
+        val nextDecisionRound = "2026-12-29T07:00:00Z"
+        val blockedStepAsk = OwnerAsk(
+            id = "step:s1/todo:decision@$stepRound",
+            kind = "decision",
+            home = "todo",
+            round = stepRound,
+            delivery = "blocked",
+            chosen = "Use fallback path",
+            risk = "open",
+        )
+        fun stepRow(
+            needs: CoreTaskNeeds = CoreTaskNeeds(CoreTaskNeedsKind.Decision, stepRound),
+            viewSince: String = stepRound,
+        ) = Todo(
+            id = "todo_blocked_step",
+            title = "Plan the Kyoto stay",
+            origin = "conv_main",
+            directionId = "conv_main",
+            effectiveDirectionId = "conv_main",
+            updatedAt = updatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = needs,
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = viewSince,
+                asks = listOf(blockedStepAsk),
+            ),
+        )
+        fun narrowWire(kind: String, since: String) = CoreTaskRowWire(
+            id = "todo_blocked_step",
+            title = "Plan the Kyoto stay",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = kind, since = since),
+            origin = "conv_main",
+        )
+        fun detailRaw(kind: String, since: String) = raw(
+            """
+            {
+              "id": "todo_blocked_step", "title": "Plan the Kyoto stay", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "$kind", "since": "$since"},
+              "origin": "conv_main", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        // The step decision ask is the lead before a parent run ask arrives; its round has not been detailed yet.
+        val initial = stepRow()
+        val planWire = narrowWire("plan", planSince)
+        assertTrue(planWire.needsBoundedDetail(initial, detailed = true))
+        val planNarrow = planWire.mergeInto(initial, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, planNarrow.needs?.kind)
+        assertEquals(listOf(blockedStepAsk), planNarrow.view?.asks)
+        assertEquals(blockedStepAsk, planNarrow.blockedViewAsk())
+        assertEquals("Use fallback path", planNarrow.blockedDecisionChoice())
+        assertTrue(planNarrow.isBlockedDecision)
+        // The unrefreshed plan round still retries its detail read instead of spinning on stale asks.
+        assertTrue(planWire.needsBoundedDetail(planNarrow, detailed = true))
+        val planRepeated = planWire.mergeInto(planNarrow, "assistant")
+        assertEquals(listOf(blockedStepAsk), planRepeated.view?.asks)
+        assertEquals(blockedStepAsk, planRepeated.blockedViewAsk())
+        assertEquals("Use fallback path", planRepeated.blockedDecisionChoice())
+
+        val planDetailed = requireNotNull(mergeCoreTaskDetail(planRepeated, detailRaw("plan", planSince), "assistant"))
+        assertEquals(CoreTaskNeedsKind.Plan, planDetailed.needs?.kind)
+        assertEquals(listOf(blockedStepAsk), planDetailed.view?.asks)
+        assertEquals(blockedStepAsk, planDetailed.blockedViewAsk())
+        assertEquals("Use fallback path", planDetailed.blockedDecisionChoice())
+        assertEquals("open", planDetailed.blockedViewAsk()?.risk)
+        assertEquals(planSince, planDetailed.view?.since)
+        assertFalse(planWire.needsBoundedDetail(planDetailed, detailed = true))
+
+        // A question lead keeps the secondary blocked step decision ask too.
+        val questionWire = narrowWire("question", questionSince)
+        assertTrue(questionWire.needsBoundedDetail(planDetailed, detailed = true))
+        val questionNarrow = questionWire.mergeInto(planDetailed, "assistant")
+        assertEquals(CoreTaskNeedsKind.Question, questionNarrow.needs?.kind)
+        assertEquals(listOf(blockedStepAsk), questionNarrow.view?.asks)
+        assertEquals("Use fallback path", questionNarrow.blockedDecisionChoice())
+        val questionDetailed = requireNotNull(
+            mergeCoreTaskDetail(questionNarrow, detailRaw("question", questionSince), "assistant"),
+        )
+        assertEquals(listOf(blockedStepAsk), questionDetailed.view?.asks)
+        assertEquals(blockedStepAsk, questionDetailed.blockedViewAsk())
+        assertEquals("Use fallback path", questionDetailed.blockedDecisionChoice())
+        assertEquals(questionSince, questionDetailed.view?.since)
+        assertFalse(questionWire.needsBoundedDetail(questionDetailed, detailed = true))
+
+        // A newer same-kind decision lead still preserves the older secondary step ask: withSteps can place a newer
+        // parent or leading step ahead of an older still-open step ask, so needs.since alone never proves it gone.
+        val nextDecisionWire = narrowWire("decision", nextDecisionRound)
+        assertTrue(nextDecisionWire.needsBoundedDetail(questionDetailed, detailed = true))
+        val nextDecisionNarrow = nextDecisionWire.mergeInto(questionDetailed, "assistant")
+        assertEquals(CoreTaskNeedsKind.Decision, nextDecisionNarrow.needs?.kind)
+        assertEquals(nextDecisionRound, nextDecisionNarrow.needs?.since)
+        assertEquals(listOf(blockedStepAsk), nextDecisionNarrow.view?.asks)
+        assertEquals(blockedStepAsk, nextDecisionNarrow.blockedViewAsk())
+        assertEquals("Use fallback path", nextDecisionNarrow.blockedDecisionChoice())
+        assertTrue(nextDecisionWire.needsBoundedDetail(nextDecisionNarrow, detailed = true))
+        val nextDecisionDetailed = requireNotNull(
+            mergeCoreTaskDetail(nextDecisionNarrow, detailRaw("decision", nextDecisionRound), "assistant"),
+        )
+        assertEquals(listOf(blockedStepAsk), nextDecisionDetailed.view?.asks)
+        assertEquals(blockedStepAsk, nextDecisionDetailed.blockedViewAsk())
+        assertEquals("Use fallback path", nextDecisionDetailed.blockedDecisionChoice())
+        assertEquals(nextDecisionRound, nextDecisionDetailed.view?.since)
+        assertFalse(nextDecisionWire.needsBoundedDetail(nextDecisionDetailed, detailed = true))
+
+        // Withdrawing the needs also clears the secondary step ask.
+        val withdrawn = CoreTaskRowWire(
+            id = "todo_blocked_step",
+            title = "Plan the Kyoto stay",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            askPending = false,
+            origin = "conv_main",
+        ).mergeInto(nextDecisionDetailed, "assistant")
+        assertNull(withdrawn.needs)
+        assertNull(withdrawn.view?.asks)
+    }
+
+    @Test fun secondaryRunAndStepAsksSurviveLeadingNeedShiftWhileStaleRunAskDrops() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val t1 = "2026-12-29T05:00:00Z"
+        val t2 = "2026-12-29T06:00:00Z"
+        val t3 = "2026-12-29T07:00:00Z"
+        val stalePlanRun = OwnerAsk(id = "run:m1/s1@$t1", kind = "plan", home = "run", text = "Approve old plan?")
+        val newerPlanRun = OwnerAsk(id = "run:m1/s2@$t3", kind = "plan", home = "run", text = "Approve newer plan?")
+        val newerQuestionRun = OwnerAsk(id = "run:m1/s3@$t3", kind = "question", home = "run", text = "Which option?")
+        val stepDecision = OwnerAsk(
+            id = "step:s1/todo:decision@$t1",
+            kind = "decision",
+            home = "todo",
+            round = t1,
+            risk = "open",
+        )
+        val staleStepPlan = OwnerAsk(id = "step:s2/run:m1/s4@$t1", kind = "plan", home = "run")
+        val newerStepPlan = OwnerAsk(id = "step:s3/run:m1/s5@$t3", kind = "plan", home = "run")
+        val staleStepQuestion = OwnerAsk(id = "step:s4/run:m1/s6@$t1", kind = "question", home = "run")
+        fun row(needsKind: CoreTaskNeedsKind, since: String, asks: List<OwnerAsk>) = Todo(
+            id = "run_task",
+            title = "Approve plan",
+            origin = "dir-run",
+            directionId = "dir-run",
+            effectiveDirectionId = "dir-run",
+            updatedAt = updatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(needsKind, since),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.AgentAsks,
+                since = since,
+                asks = asks,
+            ),
+        )
+        fun wire(kind: String, since: String) = CoreTaskRowWire(
+            id = "run_task",
+            title = "Approve plan",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = kind, since = since),
+            origin = "dir-run",
+        )
+        fun detail(kind: String, since: String) = raw(
+            """
+            {
+              "id": "run_task", "title": "Approve plan", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "$kind", "since": "$since"},
+              "origin": "dir-run", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        // plan(T1) -> plan(T2): the stale T1 parent run plan ask drops (parent run asks sort oldest first), while the
+        // newer concurrent run ask and every secondary step ask (including the older step plan ask) stay open.
+        val planRow = row(
+            CoreTaskNeedsKind.Plan,
+            t1,
+            listOf(stalePlanRun, newerPlanRun, stepDecision, staleStepPlan, newerStepPlan),
+        )
+        val planT2Wire = wire("plan", t2)
+        assertTrue(planT2Wire.needsBoundedDetail(planRow, detailed = true))
+        val planT2 = planT2Wire.mergeInto(planRow, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, planT2.needs?.kind)
+        assertEquals(t2, planT2.needs?.since)
+        assertEquals(listOf(newerPlanRun, stepDecision, staleStepPlan, newerStepPlan), planT2.view?.asks)
+        val planT2Detailed = requireNotNull(mergeCoreTaskDetail(planT2, detail("plan", t2), "assistant"))
+        assertEquals(listOf(newerPlanRun, stepDecision, staleStepPlan, newerStepPlan), planT2Detailed.view?.asks)
+        assertEquals(t2, planT2Detailed.view?.since)
+        assertFalse(planT2Wire.needsBoundedDetail(planT2Detailed, detailed = true))
+        // The detail fold applies the same targeted eviction directly to the stale cached asks.
+        val planT2Direct = requireNotNull(mergeCoreTaskDetail(planRow, detail("plan", t2), "assistant"))
+        assertEquals(listOf(newerPlanRun, stepDecision, staleStepPlan, newerStepPlan), planT2Direct.view?.asks)
+
+        // plan(T1) -> question(T2): the stale plan run ask drops; the newer question run ask and the secondary step
+        // decision and step question asks survive.
+        val questionRow = row(
+            CoreTaskNeedsKind.Plan,
+            t1,
+            listOf(stalePlanRun, newerQuestionRun, stepDecision, staleStepQuestion),
+        )
+        val questionWire = wire("question", t2)
+        val questionNarrow = questionWire.mergeInto(questionRow, "assistant")
+        assertEquals(CoreTaskNeedsKind.Question, questionNarrow.needs?.kind)
+        assertEquals(listOf(newerQuestionRun, stepDecision, staleStepQuestion), questionNarrow.view?.asks)
+        val questionDetailed = requireNotNull(mergeCoreTaskDetail(questionRow, detail("question", t2), "assistant"))
+        assertEquals(listOf(newerQuestionRun, stepDecision, staleStepQuestion), questionDetailed.view?.asks)
+        assertEquals(t2, questionDetailed.view?.since)
+        assertFalse(questionWire.needsBoundedDetail(questionDetailed, detailed = true))
+
+        // A decision lead evicts cached parent run asks while a same-round step decision ask stays.
+        val decisionRow = row(
+            CoreTaskNeedsKind.Question,
+            t2,
+            listOf(newerQuestionRun, stepDecision),
+        )
+        val decisionNarrow = wire("decision", t1).mergeInto(decisionRow, "assistant")
+        assertEquals(listOf(stepDecision), decisionNarrow.view?.asks)
+    }
+
+    @Test fun unrefreshedRunAskRoundRetriesDetailUntilDetailSucceeds() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val t1 = "2026-12-29T05:00:00Z"
+        val t2 = "2026-12-29T06:00:00Z"
+        val runAskT1 = OwnerAsk(id = "run:m1/s1@$t1", kind = "plan", home = "run", text = "Approve?")
+        val runAskT2 = OwnerAsk(id = "run:m1/s1@$t2", kind = "plan", home = "run", text = "Approve?")
+        val previous = Todo(
+            id = "run_retry",
+            title = "Approve plan",
+            origin = "dir-run",
+            directionId = "dir-run",
+            effectiveDirectionId = "dir-run",
+            updatedAt = updatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Plan, t1),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.AgentAsks,
+                since = t1,
+                asks = listOf(runAskT1),
+            ),
+        )
+        val wireT2 = CoreTaskRowWire(
+            id = "run_retry",
+            title = "Approve plan",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = "plan", since = t2),
+            origin = "dir-run",
+        )
+        val detailT2 = raw(
+            """
+            {
+              "id": "run_retry", "title": "Approve plan", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "plan", "since": "$t2"},
+              "origin": "dir-run", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        // The summary moved to T2 while updated_at stayed frozen: the detail must be read again.
+        assertTrue(wireT2.needsBoundedDetail(previous, detailed = true))
+        // A failed or skipped detail read only merges the narrow row; T2 is copied into needs, not into the view.
+        val detailFailed = wireT2.mergeInto(previous, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, detailFailed.needs?.kind)
+        assertEquals(t2, detailFailed.needs?.since)
+        assertEquals(t1, detailFailed.view?.since)
+        assertNull(detailFailed.view?.asks)
+        assertTrue(wireT2.needsBoundedDetail(detailFailed, detailed = true))
+        val detailStillFailed = wireT2.mergeInto(detailFailed, "assistant")
+        assertTrue(wireT2.needsBoundedDetail(detailStillFailed, detailed = true))
+
+        // Once the detail read succeeds, the reconciled view timestamp advances and the next poll dedupes.
+        val detailed = requireNotNull(mergeCoreTaskDetail(detailStillFailed, detailT2, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Plan, detailed.needs?.kind)
+        assertEquals(t2, detailed.needs?.since)
+        assertEquals(t2, detailed.view?.since)
+        assertFalse(wireT2.needsBoundedDetail(detailed, detailed = true))
+
+        // A refreshed T2 run ask in the cached view survives the detail fold and still dedupes.
+        val withRefreshedAsk = detailStillFailed.copy(view = detailStillFailed.view?.copy(asks = listOf(runAskT2)))
+        val refreshed = requireNotNull(mergeCoreTaskDetail(withRefreshedAsk, detailT2, "assistant"))
+        assertEquals(listOf(runAskT2), refreshed.view?.asks)
+        assertEquals(t2, refreshed.view?.since)
+        assertFalse(wireT2.needsBoundedDetail(refreshed, detailed = true))
+
+        // Withdrawing the needs before the detail succeeds clears the stale state and stops retrying.
+        val withdrawnWire = CoreTaskRowWire(
+            id = "run_retry",
+            title = "Approve plan",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            origin = "dir-run",
+        )
+        assertTrue(withdrawnWire.needsBoundedDetail(detailStillFailed, detailed = true))
+        val withdrawn = withdrawnWire.mergeInto(detailStillFailed, "assistant")
+        assertNull(withdrawn.needs)
+        assertNull(withdrawn.view?.asks)
+        assertFalse(withdrawnWire.needsBoundedDetail(withdrawn, detailed = true))
+    }
+
+    @Test fun unrefreshedStepAskRoundRetriesDetailUntilDetailSucceeds() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val t1 = "2026-12-29T05:00:00Z"
+        val t2 = "2026-12-29T06:00:00Z"
+        val stepAskT1 = OwnerAsk(id = "step:s1/run:m1/s1@$t1", kind = "question", home = "run", text = "Which guide?")
+        val stepAskT2 = OwnerAsk(id = "step:s1/run:m1/s1@$t2", kind = "question", home = "run", text = "Which guide?")
+        val previous = Todo(
+            id = "step_retry",
+            title = "Pick guide",
+            origin = "dir-run",
+            updatedAt = updatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Question, t1),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.AgentAsks,
+                since = t1,
+                asks = listOf(stepAskT1),
+            ),
+        )
+        val wireT2 = CoreTaskRowWire(
+            id = "step_retry",
+            title = "Pick guide",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = "question", since = t2),
+            origin = "dir-run",
+        )
+        val detailT2 = raw(
+            """
+            {
+              "id": "step_retry", "title": "Pick guide", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "question", "since": "$t2"},
+              "origin": "dir-run", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        assertTrue(wireT2.needsBoundedDetail(previous, detailed = true))
+        val detailFailed = wireT2.mergeInto(previous, "assistant")
+        assertEquals(t2, detailFailed.needs?.since)
+        assertEquals(t1, detailFailed.view?.since)
+        assertEquals(listOf(stepAskT1), detailFailed.view?.asks)
+        assertTrue(wireT2.needsBoundedDetail(detailFailed, detailed = true))
+        val detailed = requireNotNull(mergeCoreTaskDetail(detailFailed, detailT2, "assistant"))
+        assertEquals(listOf(stepAskT1), detailed.view?.asks)
+        assertEquals(t2, detailed.view?.since)
+        assertFalse(wireT2.needsBoundedDetail(detailed, detailed = true))
+        val withRefreshedAsk = detailFailed.copy(view = detailFailed.view?.copy(asks = listOf(stepAskT2)))
+        val refreshed = requireNotNull(mergeCoreTaskDetail(withRefreshedAsk, detailT2, "assistant"))
+        assertEquals(listOf(stepAskT2), refreshed.view?.asks)
+        assertFalse(wireT2.needsBoundedDetail(refreshed, detailed = true))
+    }
+
+    @Test fun retryAskSurvivesFalseOrOmittedAskPendingAndCoreDetailUntilFailedStartClears() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val failedAt = "2026-12-29T08:00:00Z"
+        val retryAsk = OwnerAsk(id = "todo:retry@$failedAt", kind = "retry", home = "todo", risk = "safe")
+        fun retryRow() = Todo(
+            id = "t_retry",
+            title = "Deploy release",
+            origin = "main",
+            directionId = "main",
+            effectiveDirectionId = "main",
+            doneAt = failedAt,
+            updatedAt = updatedAt,
+            startError = "Codex paused on Hooks need review",
+            failedStartSuperseded = false,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Retry, failedAt),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.FailedStart,
+                line = TodoLine(key = TodoLineKey.FailedStart.raw),
+                since = failedAt,
+                asks = listOf(retryAsk),
+            ),
+        )
+        val retryWire = CoreTaskRowWire(
+            id = "t_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = "retry", since = failedAt),
+            origin = "main",
+        )
+        val detailRaw = raw(
+            """
+            {
+              "id": "t_retry", "title": "Deploy release", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "retry", "since": "$failedAt"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        // The server omits ask_pending for a failed-start retry ask; repeated narrow polls keep its id and risk.
+        assertFalse(retryWire.needsBoundedDetail(retryRow(), detailed = true))
+        val omitted = retryWire.mergeInto(retryRow(), "assistant")
+        assertEquals(CoreTaskNeedsKind.Retry, omitted.needs?.kind)
+        assertEquals(false, omitted.askPending)
+        assertEquals(listOf(retryAsk), omitted.view?.asks)
+        assertEquals("todo:retry@$failedAt", omitted.view?.asks?.single()?.id)
+        assertNull(omitted.view?.asks?.single()?.round)
+        assertEquals("safe", omitted.view?.asks?.single()?.risk)
+        assertFalse(retryWire.needsBoundedDetail(omitted, detailed = true))
+        val repeated = retryWire.mergeInto(omitted, "assistant")
+        assertEquals(listOf(retryAsk), repeated.view?.asks)
+        assertEquals("safe", repeated.view?.asks?.single()?.risk)
+        assertFalse(retryWire.needsBoundedDetail(repeated, detailed = true))
+
+        // An explicit ask_pending=false or an authoritative omission still keeps the retry ask while needs=retry.
+        val explicitFalse = retryWire.copy(askPending = false).mergeInto(retryRow(), "assistant")
+        assertEquals(CoreTaskNeedsKind.Retry, explicitFalse.needs?.kind)
+        assertEquals(listOf(retryAsk), explicitFalse.view?.asks)
+        val omittedAfterFalse = retryWire.mergeInto(explicitFalse, "assistant")
+        assertEquals(listOf(retryAsk), omittedAfterFalse.view?.asks)
+        assertEquals("safe", omittedAfterFalse.view?.asks?.single()?.risk)
+        assertFalse(retryWire.needsBoundedDetail(omittedAfterFalse, detailed = true))
+
+        // A Core detail fold without the legacy view keeps the retry ask while needs=retry remains.
+        val detailed = requireNotNull(mergeCoreTaskDetail(omitted, detailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Retry, detailed.needs?.kind)
+        assertEquals(listOf(retryAsk), detailed.view?.asks)
+        assertEquals("todo:retry@$failedAt", detailed.view?.asks?.single()?.id)
+        assertEquals("safe", detailed.view?.asks?.single()?.risk)
+        assertFalse(retryWire.needsBoundedDetail(detailed, detailed = true))
+
+        // Real withdrawals and exits clear the retry ask.
+        val withdrawnNeeds = CoreTaskRowWire(
+            id = "t_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            askPending = false,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(withdrawnNeeds.needs)
+        assertNull(withdrawnNeeds.view?.asks)
+
+        val verifyNeeds = CoreTaskRowWire(
+            id = "t_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            askPending = true,
+            needs = CoreTaskNeedsWire(kind = "verify", since = updatedAt),
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertEquals(CoreTaskNeedsKind.Verify, verifyNeeds.needs?.kind)
+        assertNull(verifyNeeds.view?.asks)
+
+        val working = CoreTaskRowWire(
+            id = "t_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.Working,
+            updatedAt = updatedAt,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(working.needs)
+        assertNull(working.view?.asks)
+
+        val closed = CoreTaskRowWire(
+            id = "t_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.Done,
+            doneAt = failedAt,
+            updatedAt = updatedAt,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(closed.view?.asks)
+
+        val superseded = CoreTaskRowWire(
+            id = "t_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.Done,
+            doneAt = failedAt,
+            updatedAt = updatedAt,
+            failedStartSuperseded = true,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(superseded.view?.asks)
+    }
+
+    @Test fun mixedParentDecisionAndOlderBlockedStepDecisionSurviveNarrowPollAndDetail() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val stepRound = "2026-12-29T07:00:00Z"
+        val parentRound = "2026-12-29T08:00:00Z"
+        val parentAsk = OwnerAsk(
+            id = "todo:decision@$parentRound",
+            kind = "decision",
+            home = "todo",
+            round = parentRound,
+            risk = "open",
+        )
+        val blockedStepAsk = OwnerAsk(
+            id = "step:s2/todo:decision@$stepRound",
+            kind = "decision",
+            home = "todo",
+            round = stepRound,
+            delivery = "blocked",
+            chosen = "Use fallback path",
+            risk = "open",
+        )
+        fun row() = Todo(
+            id = "todo_mixed_decision",
+            title = "Plan the Kyoto stay",
+            origin = "conv_main",
+            directionId = "conv_main",
+            effectiveDirectionId = "conv_main",
+            updatedAt = updatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = true,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Decision, parentRound),
+            ask = TodoAsk(
+                outcome = "decide",
+                verdict = "Choose",
+                askedAt = parentRound,
+                question = "Continue?",
+            ),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = parentRound,
+                asks = listOf(parentAsk, blockedStepAsk),
+            ),
+        )
+        val wire = CoreTaskRowWire(
+            id = "todo_mixed_decision",
+            title = "Plan the Kyoto stay",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            askPending = true,
+            needs = CoreTaskNeedsWire(kind = "decision", since = parentRound),
+            origin = "conv_main",
+        )
+        val detailRaw = raw(
+            """
+            {
+              "id": "todo_mixed_decision", "title": "Plan the Kyoto stay", "phase": "needs_you",
+              "updated_at": "$updatedAt", "ask_pending": true,
+              "needs": {"kind": "decision", "since": "$parentRound"},
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$parentRound", "question": "Continue?"},
+              "origin": "conv_main", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        // The newer parent decision leads while the older blocked step decision is still open as a secondary ask.
+        val narrow = wire.mergeInto(row(), "assistant")
+        assertEquals(CoreTaskNeedsKind.Decision, narrow.needs?.kind)
+        assertEquals(parentRound, narrow.needs?.since)
+        assertEquals(listOf(parentAsk, blockedStepAsk), narrow.view?.asks)
+        assertEquals(blockedStepAsk, narrow.blockedViewAsk())
+        assertEquals("Use fallback path", narrow.blockedDecisionChoice())
+        assertEquals("open", narrow.blockedViewAsk()?.risk)
+        assertFalse(wire.needsBoundedDetail(narrow, detailed = true))
+        val repeated = wire.mergeInto(narrow, "assistant")
+        assertEquals(listOf(parentAsk, blockedStepAsk), repeated.view?.asks)
+        assertEquals(blockedStepAsk, repeated.blockedViewAsk())
+        assertEquals("Use fallback path", repeated.blockedDecisionChoice())
+
+        val detailed = requireNotNull(mergeCoreTaskDetail(repeated, detailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Decision, detailed.needs?.kind)
+        assertEquals(listOf(parentAsk, blockedStepAsk), detailed.view?.asks)
+        assertEquals(blockedStepAsk, detailed.blockedViewAsk())
+        assertEquals("Use fallback path", detailed.blockedDecisionChoice())
+        assertEquals("open", detailed.blockedViewAsk()?.risk)
+        assertEquals(parentRound, detailed.view?.since)
+        assertFalse(wire.needsBoundedDetail(detailed, detailed = true))
+    }
+
+    @Test fun mixedParentRetryAndOlderStepRetrySurviveNarrowPollAndDetail() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val stepFailedAt = "2026-12-29T07:00:00Z"
+        val parentFailedAt = "2026-12-29T08:00:00Z"
+        val parentRetryAsk = OwnerAsk(id = "todo:retry@$parentFailedAt", kind = "retry", home = "todo", risk = "safe")
+        val stepRetryAsk = OwnerAsk(
+            id = "step:s1/todo:retry@$stepFailedAt",
+            kind = "retry",
+            home = "todo",
+            risk = "open",
+        )
+        fun row() = Todo(
+            id = "todo_mixed_retry",
+            title = "Deploy release",
+            origin = "main",
+            directionId = "main",
+            effectiveDirectionId = "main",
+            updatedAt = updatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Retry, parentFailedAt),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.FailedStart,
+                line = TodoLine(key = TodoLineKey.FailedStart.raw),
+                since = parentFailedAt,
+                asks = listOf(parentRetryAsk, stepRetryAsk),
+            ),
+        )
+        val omittedWire = CoreTaskRowWire(
+            id = "todo_mixed_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = "retry", since = parentFailedAt),
+            origin = "main",
+        )
+        val explicitFalseWire = omittedWire.copy(askPending = false)
+        val detailRaw = raw(
+            """
+            {
+              "id": "todo_mixed_retry", "title": "Deploy release", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "retry", "since": "$parentFailedAt"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        // The newer parent retry leads while the older step retry is still open as a secondary ask.
+        val omitted = omittedWire.mergeInto(row(), "assistant")
+        assertEquals(CoreTaskNeedsKind.Retry, omitted.needs?.kind)
+        assertEquals(false, omitted.askPending)
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), omitted.view?.asks)
+        assertEquals("open", omitted.view?.asks?.last()?.risk)
+        assertFalse(omittedWire.needsBoundedDetail(omitted, detailed = true))
+        val omittedRepeated = omittedWire.mergeInto(omitted, "assistant")
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), omittedRepeated.view?.asks)
+        assertEquals("open", omittedRepeated.view?.asks?.last()?.risk)
+
+        val explicitFalse = explicitFalseWire.mergeInto(row(), "assistant")
+        assertEquals(CoreTaskNeedsKind.Retry, explicitFalse.needs?.kind)
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), explicitFalse.view?.asks)
+        assertEquals("open", explicitFalse.view?.asks?.last()?.risk)
+        assertFalse(explicitFalseWire.needsBoundedDetail(explicitFalse, detailed = true))
+
+        val detailed = requireNotNull(mergeCoreTaskDetail(omittedRepeated, detailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Retry, detailed.needs?.kind)
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), detailed.view?.asks)
+        assertEquals("step:s1/todo:retry@$stepFailedAt", detailed.view?.asks?.last()?.id)
+        assertEquals("open", detailed.view?.asks?.last()?.risk)
+        assertFalse(omittedWire.needsBoundedDetail(detailed, detailed = true))
+        val detailedFromExplicitFalse = requireNotNull(mergeCoreTaskDetail(explicitFalse, detailRaw, "assistant"))
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), detailedFromExplicitFalse.view?.asks)
+
+        // Leaving Needs you clears both retry asks.
+        val working = CoreTaskRowWire(
+            id = "todo_mixed_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.Working,
+            updatedAt = updatedAt,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(working.needs)
+        assertNull(working.view?.asks)
+
+        // Withdrawing the needs clears both retry asks.
+        val withdrawn = CoreTaskRowWire(
+            id = "todo_mixed_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            askPending = false,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(withdrawn.needs)
+        assertNull(withdrawn.view?.asks)
+
+        // Closing, cancelling or superseding clears both retry asks.
+        val closed = CoreTaskRowWire(
+            id = "todo_mixed_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.Done,
+            doneAt = parentFailedAt,
+            updatedAt = updatedAt,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(closed.view?.asks)
+        val cancelled = CoreTaskRowWire(
+            id = "todo_mixed_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.Cancelled,
+            cancelledAt = parentFailedAt,
+            updatedAt = updatedAt,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(cancelled.view?.asks)
+        val superseded = CoreTaskRowWire(
+            id = "todo_mixed_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.Done,
+            doneAt = parentFailedAt,
+            updatedAt = updatedAt,
+            failedStartSuperseded = true,
+            origin = "main",
+        ).mergeInto(detailed, "assistant")
+        assertNull(superseded.view?.asks)
+    }
+
+    @Test fun twoOpenSameKindStepDecisionsSurviveNarrowPollAndDetail() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val olderStepRound = "2026-12-29T07:00:00Z"
+        val leadingStepRound = "2026-12-29T08:00:00Z"
+        val leadingStepAsk = OwnerAsk(
+            id = "step:s1/todo:decision@$leadingStepRound",
+            kind = "decision",
+            home = "todo",
+            round = leadingStepRound,
+            risk = "open",
+        )
+        val blockedOlderStepAsk = OwnerAsk(
+            id = "step:s2/todo:decision@$olderStepRound",
+            kind = "decision",
+            home = "todo",
+            round = olderStepRound,
+            delivery = "blocked",
+            chosen = "Use fallback path",
+            risk = "open",
+        )
+        fun row() = Todo(
+            id = "todo_two_steps",
+            title = "Plan the Kyoto stay",
+            origin = "conv_main",
+            directionId = "conv_main",
+            effectiveDirectionId = "conv_main",
+            updatedAt = updatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Decision, leadingStepRound),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = leadingStepRound,
+                asks = listOf(leadingStepAsk, blockedOlderStepAsk),
+            ),
+        )
+        val wire = CoreTaskRowWire(
+            id = "todo_two_steps",
+            title = "Plan the Kyoto stay",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = "decision", since = leadingStepRound),
+            origin = "conv_main",
+        )
+        val detailRaw = raw(
+            """
+            {
+              "id": "todo_two_steps", "title": "Plan the Kyoto stay", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "decision", "since": "$leadingStepRound"},
+              "origin": "conv_main", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        // Two open steps of the same kind coexist: the leading step is listed first and the older blocked step after.
+        val narrow = wire.mergeInto(row(), "assistant")
+        assertEquals(CoreTaskNeedsKind.Decision, narrow.needs?.kind)
+        assertEquals(leadingStepRound, narrow.needs?.since)
+        assertEquals(listOf(leadingStepAsk, blockedOlderStepAsk), narrow.view?.asks)
+        assertEquals(blockedOlderStepAsk, narrow.blockedViewAsk())
+        assertEquals("Use fallback path", narrow.blockedDecisionChoice())
+        assertFalse(wire.needsBoundedDetail(narrow, detailed = true))
+        val repeated = wire.mergeInto(narrow, "assistant")
+        assertEquals(listOf(leadingStepAsk, blockedOlderStepAsk), repeated.view?.asks)
+
+        val detailed = requireNotNull(mergeCoreTaskDetail(repeated, detailRaw, "assistant"))
+        assertEquals(listOf(leadingStepAsk, blockedOlderStepAsk), detailed.view?.asks)
+        assertEquals(blockedOlderStepAsk, detailed.blockedViewAsk())
+        assertEquals("Use fallback path", detailed.blockedDecisionChoice())
+        assertFalse(wire.needsBoundedDetail(detailed, detailed = true))
+    }
+
+    @Test fun idOnlyRetryAsksSurviveWhileNeedsRetryRemains() {
+        val updatedAt = "2026-12-29T04:00:00Z"
+        val stepFailedAt = "2026-12-29T07:00:00Z"
+        val parentFailedAt = "2026-12-29T08:00:00Z"
+        val parentRetryAsk = OwnerAsk(id = "todo:retry@$parentFailedAt", kind = "", home = "todo", risk = "safe")
+        val stepRetryAsk = OwnerAsk(id = "step:s1/todo:retry@$stepFailedAt", kind = "", home = "todo", risk = "open")
+        fun row() = Todo(
+            id = "todo_id_only_retry",
+            title = "Deploy release",
+            origin = "main",
+            directionId = "main",
+            effectiveDirectionId = "main",
+            updatedAt = updatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Retry, parentFailedAt),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.FailedStart,
+                line = TodoLine(key = TodoLineKey.FailedStart.raw),
+                since = parentFailedAt,
+                asks = listOf(parentRetryAsk, stepRetryAsk),
+            ),
+        )
+        val omittedWire = CoreTaskRowWire(
+            id = "todo_id_only_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = "retry", since = parentFailedAt),
+            origin = "main",
+        )
+        val explicitFalseWire = omittedWire.copy(askPending = false)
+        val detailRaw = raw(
+            """
+            {
+              "id": "todo_id_only_retry", "title": "Deploy release", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "retry", "since": "$parentFailedAt"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        // Retry asks whose kind is absent are still recognized by their id, both at the parent and on a step.
+        val omitted = omittedWire.mergeInto(row(), "assistant")
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), omitted.view?.asks)
+        assertEquals("todo:retry@$parentFailedAt", omitted.view?.asks?.first()?.id)
+        assertEquals("safe", omitted.view?.asks?.first()?.risk)
+        assertEquals("open", omitted.view?.asks?.last()?.risk)
+        assertFalse(omittedWire.needsBoundedDetail(omitted, detailed = true))
+        val repeated = omittedWire.mergeInto(omitted, "assistant")
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), repeated.view?.asks)
+
+        val explicitFalse = explicitFalseWire.mergeInto(row(), "assistant")
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), explicitFalse.view?.asks)
+        assertEquals("open", explicitFalse.view?.asks?.last()?.risk)
+        assertFalse(explicitFalseWire.needsBoundedDetail(explicitFalse, detailed = true))
+
+        val detailed = requireNotNull(mergeCoreTaskDetail(repeated, detailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Retry, detailed.needs?.kind)
+        assertEquals(listOf(parentRetryAsk, stepRetryAsk), detailed.view?.asks)
+        assertEquals("open", detailed.view?.asks?.last()?.risk)
+        assertFalse(omittedWire.needsBoundedDetail(detailed, detailed = true))
+
+        // A non-retry lead keeps the still-open step retry ask while clearing the parent failed-start retry ask.
+        val verifyWire = CoreTaskRowWire(
+            id = "todo_id_only_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = updatedAt,
+            needs = CoreTaskNeedsWire(kind = "verify", since = updatedAt),
+            origin = "main",
+        )
+        val verifyNarrow = verifyWire.mergeInto(detailed, "assistant")
+        assertEquals(CoreTaskNeedsKind.Verify, verifyNarrow.needs?.kind)
+        assertEquals(listOf(stepRetryAsk), verifyNarrow.view?.asks)
+        val verifyDetail = raw(
+            """
+            {
+              "id": "todo_id_only_retry", "title": "Deploy release", "phase": "needs_you",
+              "updated_at": "$updatedAt", "needs": {"kind": "verify", "since": "$updatedAt"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val verifyDetailed = requireNotNull(mergeCoreTaskDetail(detailed, verifyDetail, "assistant"))
+        assertEquals(listOf(stepRetryAsk), verifyDetailed.view?.asks)
+        assertFalse(verifyWire.needsBoundedDetail(verifyDetailed, detailed = true))
+
+        // Leaving Needs you clears the remaining step retry ask.
+        val working = CoreTaskRowWire(
+            id = "todo_id_only_retry",
+            title = "Deploy release",
+            phase = CoreTaskPhase.Working,
+            updatedAt = updatedAt,
+            origin = "main",
         ).mergeInto(detailed, "assistant")
         assertNull(working.needs)
         assertNull(working.view?.asks)

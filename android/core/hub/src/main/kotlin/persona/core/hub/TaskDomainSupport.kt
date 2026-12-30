@@ -1,5 +1,6 @@
 package persona.core.hub
 
+import java.time.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -202,10 +203,11 @@ private fun CoreTaskRowWire.waitingStateAdvanced(previous: Todo): Boolean {
     val needs = needs ?: return false
     val since = needs.since?.let(::parseTime)
     if (since != null) {
+        // Only confirmed timestamps count: a needs.since copied by a narrow poll before its detail read succeeded is
+        // not evidence that the cached asks belong to that round.
         val knownSince = listOfNotNull(
             previous.ask?.askedAt?.let(::parseTime),
             previous.view?.since?.let(::parseTime),
-            previous.needs?.since?.let(::parseTime),
         )
         if (knownSince.isEmpty() || since.isAfter(knownSince.max())) return true
     }
@@ -222,6 +224,9 @@ private fun TodoAsk.isDecisionOrBlocked(): Boolean =
 
 private fun OwnerAsk.isStepAsk(): Boolean = id.startsWith("step:")
 
+private fun OwnerAsk.isRetryAsk(): Boolean =
+    kind == "retry" || id.startsWith("todo:retry@") || id.contains("/todo:retry@")
+
 private fun OwnerAsk.isTaskDecisionLike(): Boolean =
     !isStepAsk() && (
         (delivery == "blocked" && !chosen.isNullOrBlank()) ||
@@ -229,15 +234,86 @@ private fun OwnerAsk.isTaskDecisionLike(): Boolean =
             (home == "todo" && kind == "decision")
         )
 
-private fun OwnerAsk.isViewLevelAsk(): Boolean = isStepAsk() || home != "todo"
+private fun OwnerAsk.isViewLevelAsk(): Boolean = isStepAsk() || isRetryAsk() || home != "todo"
 
-private fun OwnerAsk.isParentTaskAsk(): Boolean = !isStepAsk() && (home == "todo" || isTaskDecisionLike())
+private fun OwnerAsk.isParentTaskAsk(): Boolean =
+    !isStepAsk() && !isRetryAsk() && (home == "todo" || isTaskDecisionLike())
 
-private fun OwnerAsk.matchesNeedsSince(since: String?): Boolean {
-    if (since.isNullOrBlank()) return false
-    if (!round.isNullOrBlank() && sameIsoInstant(round, since)) return true
-    val idSince = id.substringAfterLast('@', "")
-    return idSince.isNotBlank() && sameIsoInstant(idSince, since)
+private fun OwnerAsk.isParentRunAsk(): Boolean = isViewLevelAsk() && !isStepAsk() && !isRetryAsk()
+
+/** The round or run timestamp an ask carries: its round when present, else the `@<time>` suffix of its id. */
+private fun OwnerAsk.askTimestamp(): Instant? =
+    (round?.takeIf(String::isNotBlank) ?: id.substringAfterLast('@', "").takeIf(String::isNotBlank))
+        ?.let(::parseTime)
+
+/**
+ * Whether this cached ask is provably superseded by the new leading [needs] on a narrow Core summary poll. A parent
+ * own ask follows the cached decision round; a retry ask follows the failed-start state; a step ask is never evicted
+ * here because `withSteps` can place a newer parent or leading step ahead of an older still-open step ask (it clears
+ * only on genuine withdrawal: leaving Needs you, closing, cancelling, superseding, or `needs == null`); and a parent
+ * run ask drops only when a decision leads or the new round is provably past it.
+ */
+private fun OwnerAsk.isSupersededByNeeds(
+    needs: CoreTaskNeeds,
+    oldKind: String?,
+    clearedFailedStart: Boolean,
+    keepSameRoundDecision: Boolean,
+    activeAsk: TodoAsk?,
+): Boolean {
+    val newKind = needs.kind.raw
+    val newSince = needs.since?.let(::parseTime)
+    val timestamp = askTimestamp()
+    return when {
+        isStepAsk() -> false
+        isRetryAsk() -> clearedFailedStart
+        isParentTaskAsk() -> when {
+            activeAsk?.isDecisionOrBlocked() == true -> !(keepSameRoundDecision && isSameDecisionRound(activeAsk))
+            oldKind != null && newKind != oldKind -> true
+            else -> false
+        }
+        isParentRunAsk() -> when {
+            newKind == "decision" -> true
+            timestamp != null && newSince != null && timestamp.isBefore(newSince) -> true
+            oldKind != null && newKind != oldKind && kind == oldKind &&
+                (newSince == null || timestamp == null || !timestamp.isAfter(newSince)) -> true
+            else -> false
+        }
+        else -> false
+    }
+}
+
+/**
+ * Whether this cached ask survives a Core detail fold whose leading need is [detailNeedsKind] since
+ * [detailNeedsSince]. The detail's own ask ([activeAsk]) governs parent asks, retry asks survive only while the failed
+ * start remains the leading need, step asks survive because `withSteps` may list them behind a newer parent or leading
+ * step (they clear only when the detail leaves Needs you or has no leading need), and parent run asks drop only when a
+ * lower tier leads or the detail's round superseded them.
+ */
+private fun OwnerAsk.keptByDetailNeeds(
+    detailPhase: CoreTaskPhase?,
+    detailNeedsKind: String?,
+    detailNeedsSince: String?,
+    previousNeedsKind: String?,
+    activeAsk: TodoAsk?,
+): Boolean {
+    if (detailPhase != CoreTaskPhase.NeedsYou || detailNeedsKind == null) {
+        return isSameDecisionRound(activeAsk)
+    }
+    val newSince = parseTime(detailNeedsSince)
+    val timestamp = askTimestamp()
+    return when {
+        isStepAsk() -> true
+        isRetryAsk() -> detailNeedsKind == "retry"
+        isParentTaskAsk() -> isSameDecisionRound(activeAsk)
+        isParentRunAsk() -> when {
+            detailNeedsKind == "decision" -> false
+            timestamp != null && newSince != null && timestamp.isBefore(newSince) -> false
+            previousNeedsKind != null && detailNeedsKind != previousNeedsKind && kind == previousNeedsKind &&
+                (newSince == null || timestamp == null || !timestamp.isAfter(newSince)) -> false
+            else -> true
+        }
+        else -> isSameDecisionRound(activeAsk)
+    }
 }
 
 private fun sameIsoInstant(a: String?, b: String?): Boolean {
@@ -273,8 +349,8 @@ private fun TodoAsk.isStaleDecisionFor(
     return nextSince != null && currentAskedAt != null && nextSince.isAfter(currentAskedAt)
 }
 
-private fun List<OwnerAsk>?.withoutRetryAsks(): List<OwnerAsk>? =
-    this?.filterNot { it.kind == "retry" || it.id.startsWith("todo:retry@") }?.takeIf { it.isNotEmpty() }
+private fun List<OwnerAsk>?.withoutParentRetryAsks(): List<OwnerAsk>? =
+    this?.filterNot { it.isRetryAsk() && !it.isStepAsk() }?.takeIf { it.isNotEmpty() }
 
 private fun List<OwnerAsk>?.withoutDecisionAsks(includeSynthetic: Boolean = false): List<OwnerAsk>? =
     this?.filterNot {
@@ -386,7 +462,6 @@ internal fun CoreTaskRowWire.mergeInto(
     val effectiveSummaryNeeds = summaryNeeds?.takeIf {
         !(nextAskPending == false && it.kind == CoreTaskNeedsKind.Decision && it.since == null && !hasStepDecisionAsk)
     }
-    val stepDecisionActive = needsYouPhase && summaryNeeds?.kind == CoreTaskNeedsKind.Decision
     val preserveViewNeeds = needsYouPhase && effectiveSummaryNeeds != null
     val nextAsks = when {
         closed || cancelled || superseded -> null
@@ -394,33 +469,30 @@ internal fun CoreTaskRowWire.mergeInto(
         needsKindChanged && needs == null && needsYouPhase && !detailActiveDecision -> null
         else -> {
             var asks = oldView?.asks
-            if (clearedFailedStart) asks = asks.withoutRetryAsks()
+            if (clearedFailedStart) asks = asks.withoutParentRetryAsks()
             if (clearedDecision) {
                 asks = asks.withoutDecisionAsks(
                     includeSynthetic = this.phase == CoreTaskPhase.PendingReview && !retryNeedsCleared,
                 )
             }
-            if (needsKindChanged) {
-                if (oldTopKind == "decision") {
-                    asks = if (needsYouPhase && sameRoundDecisionActive) {
-                        asks?.filter { ask ->
-                            (!ask.isTaskDecisionLike() && !(ask.isViewLevelAsk() && ask.kind == oldTopKind)) ||
-                                ask.isSameDecisionRound(base.ask)
-                        }?.takeIf { it.isNotEmpty() }
-                    } else {
-                        asks?.filterNot { it.isTaskDecisionLike() || it.kind == oldTopKind }?.takeIf { it.isNotEmpty() }
-                    }
-                } else {
-                    asks = asks?.filterNot { it.kind == oldTopKind }?.takeIf { it.isNotEmpty() }
-                    if (needsYouPhase) {
-                        asks = asks?.filterNot {
-                            it.isTaskDecisionLike() && !(sameRoundDecisionActive && it.isSameDecisionRound(base.ask))
-                        }?.takeIf { it.isNotEmpty() }
-                    }
+            if (needsYouPhase) {
+                val keepSameRoundDecision = sameRoundDecisionActive && base.ask?.isDecisionOrBlocked() == true
+                if (effectiveSummaryNeeds != null) {
+                    asks = asks?.filterNot { ask ->
+                        ask.isSupersededByNeeds(
+                            needs = effectiveSummaryNeeds,
+                            oldKind = oldTopKind,
+                            clearedFailedStart = clearedFailedStart,
+                            keepSameRoundDecision = keepSameRoundDecision,
+                            activeAsk = base.ask,
+                        )
+                    }?.takeIf { it.isNotEmpty() }
+                } else if (!unknownHubOmission) {
+                    asks = asks?.filterNot { it.isStepAsk() || it.isRetryAsk() }?.takeIf { it.isNotEmpty() }
                 }
             }
-            if (!stepDecisionActive) {
-                asks = asks?.filterNot { it.isStepAsk() && it.kind == "decision" }?.takeIf { it.isNotEmpty() }
+            if (!needsYouPhase) {
+                asks = asks?.filterNot { it.isStepAsk() }?.takeIf { it.isNotEmpty() }
             }
             if (!needsYouPhase && oldNeeds != null && oldNeeds.kind != CoreTaskNeedsKind.Retry) {
                 asks = null
@@ -628,32 +700,37 @@ internal fun mergeCoreTaskDetail(previous: Todo?, raw: JsonObject, owner: String
     } catch (_: Exception) {
         null
     }
+    val previousNeedsKind = previous?.needs?.kind?.raw
+    val detailNeedsKind = summary?.needs?.kind?.takeIf { it.isNotBlank() }
+        ?: decoded.needs?.kind?.raw?.takeIf { it.isNotBlank() }
+    val detailNeedsSince = summary?.needs?.since ?: decoded.needs?.since
+    val detailNeedsKindChanged = previousNeedsKind != null && detailNeedsKind != null &&
+        detailNeedsKind != previousNeedsKind
+    val detailViewSince = if (!raw.containsKey("view")) {
+        detailNeedsSince?.takeIf { next ->
+            val previousSince = previous?.view?.since
+            previousSince == null || detailNeedsKindChanged ||
+                parseTime(next)?.let { nextAt ->
+                    parseTime(previousSince)?.let { previousAt -> nextAt.isAfter(previousAt) } ?: true
+                } == true
+        }
+    } else {
+        null
+    }
     val reconciled = if (previousCoreProjection && !raw.containsKey("view")) {
-        // A Core detail row does not carry the legacy view. Reconcile cached asks by round and type instead of
-        // dropping the whole list: keep the active decision's same-round ask (with its risk) and any view-level
-        // run/step ask still backed by the detail's needs kind and round.
-        val previousNeedsKind = previous.needs?.kind?.raw
-        val previousNeedsSince = previous.needs?.since
+        // A Core detail row does not carry the legacy view. Reconcile cached asks by round, kind and needs timestamp
+        // instead of dropping the whole list: keep the active decision's same-round ask (with its risk), secondary
+        // step asks, and any run ask the detail's leading need has not superseded.
         val detailPhase = summary?.phase ?: decoded.phase
-        val detailNeedsKind = summary?.needs?.kind?.takeIf { it.isNotBlank() }
-            ?: decoded.needs?.kind?.raw?.takeIf { it.isNotBlank() }
-        val detailNeedsSince = summary?.needs?.since ?: decoded.needs?.since
-        val detailNeedsKindChanged = previousNeedsKind != null && detailNeedsKind != null &&
-            detailNeedsKind != previousNeedsKind
-        val detailRoundAdvanced = previousNeedsSince != null && detailNeedsSince != null &&
-            parseTime(detailNeedsSince)?.let { next ->
-                parseTime(previousNeedsSince)?.let { old -> next.isAfter(old) }
-            } == true
-        val preserveViewAsks = detailPhase == CoreTaskPhase.NeedsYou && detailNeedsKind != null
         val activeAsk = decoded.ask
         val kept = decoded.view?.asks?.filter { ask ->
-            val sameRoundDecision = ask.isSameDecisionRound(activeAsk)
-            val viewLevelMatch = preserveViewAsks && ask.isViewLevelAsk() && when {
-                detailNeedsKindChanged -> ask.kind == detailNeedsKind
-                detailRoundAdvanced -> ask.matchesNeedsSince(detailNeedsSince)
-                else -> true
-            }
-            sameRoundDecision || viewLevelMatch
+            ask.keptByDetailNeeds(
+                detailPhase = detailPhase,
+                detailNeedsKind = detailNeedsKind,
+                detailNeedsSince = detailNeedsSince,
+                previousNeedsKind = previousNeedsKind,
+                activeAsk = activeAsk,
+            )
         }?.takeIf { it.isNotEmpty() }
         decoded.copy(view = decoded.view?.copy(asks = kept))
     } else {
@@ -676,6 +753,8 @@ internal fun mergeCoreTaskDetail(previous: Todo?, raw: JsonObject, owner: String
         // Unlike the list summary, an omitted direction on a detail response means that detail did not carry it.
         effectiveDirectionId = if (raw.containsKey("effective_direction_id")) merged.effectiveDirectionId
             else previous?.effectiveDirectionId ?: decoded.effectiveDirectionId,
+        // Only a successful detail read confirms the ask round's timestamp, so later narrow polls dedupe it.
+        view = if (detailViewSince != null) merged.view?.copy(since = detailViewSince) else merged.view,
     )
 }
 
@@ -723,7 +802,7 @@ internal fun mergeTodoWrite(previous: Todo?, raw: JsonObject, id: String, owner:
                     else -> v.reason
                 },
                 line = if (dropFailed && v.line?.key == TodoLineKey.FailedStart.raw) null else v.line,
-                asks = if (closed) null else if (dropFailed) v.asks.withoutRetryAsks() else v.asks,
+                asks = if (closed) null else if (dropFailed) v.asks.withoutParentRetryAsks() else v.asks,
             )
         }
     }
