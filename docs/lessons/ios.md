@@ -9,6 +9,14 @@ Main Chat highlight. Compare the full session key and test the displayed convers
 Reselecting the same key leaves the transcript mounted, so returning to the newest message needs a one-shot
 scroll request. Keep a search result’s explicit message target when it uses the same sidebar callback.
 
+## A chat page can show another chat than the one it was opened with (#50237)
+
+`ChatView.switchTo` changes the chat in place and leaves the navigation path alone; `AppModel.chatSwitched` remembers it by
+the chat the page was opened with, so a rebuilt tree shows the same one. Anything that then asks for that first chat finds
+the path already right, or builds a new page that starts on the other chat: a notification or an Inbox question landed on
+the wrong conversation. Opening a chat by name goes through `AppModel.askedFor`, and a page that lists chats clears
+`chatSwitched` when it comes back, as the Agents list does. A new way to open a chat needs the same call.
+
 ## What a switch between the shell's pages redraws, and what a UI test adds to it (#5438)
 
 Both pages stay built, so a switch should only move them. Measured with `-perfCounts YES`, one switch ran the composer

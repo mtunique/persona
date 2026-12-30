@@ -101,7 +101,10 @@ import PersonaWire
             #expect(bot.status.rawValue == state && bot.needsYou == sent["needsYou"] as? Int, "\(name)")
             #expect((s.botChat(group: "") != nil) == (sent["sessionId"] != nil), "\(name)")
             #expect(bot.kind?.brand != nil, "\(name)")
-            let said = state == "needs_you" ? sent["ask"] as? String ?? "需要你" : words[state] ?? row["previewText"] as? String ?? sent["purpose"] as? String
+            let listed = sent["waiting"] as? [[String: Any]] ?? [] // the questions stand under the row then (#50237)
+            #expect(bot.waiting.map(\.id.rawValue) == listed.compactMap { $0["id"] as? String }, "\(name)")
+            #expect(bot.chatsAvailable == (sent["chatsAvailable"] as? Bool ?? false) && bot.botId?.rawValue == sent["botId"] as? String, "\(name)")
+            let said = state == "needs_you" ? (listed.isEmpty ? sent["ask"] as? String : nil) ?? "需要你" : words[state] ?? row["previewText"] as? String ?? sent["purpose"] as? String
             #expect(bot.line(preview: s.previewText) == said, "\(name)")
         }
         #expect(states == ["needs_you", "working", "paused", "idle", "unavailable"])
