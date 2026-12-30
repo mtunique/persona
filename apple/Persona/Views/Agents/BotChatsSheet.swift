@@ -73,27 +73,45 @@ struct ChatHeaderAvatar: View {
 }
 
 /// Over the composer of a chat that was its bot's Home Chat until the bot got a new one. The page stays where it is, with
-/// its draft, until the user goes to the new one.
+/// its draft, until the user goes to the new one. While a question of this chat's still waits, it says where the answer
+/// goes, on a page that never was Home here too: the bot takes it in its Home Chat then (`PersonalAgentSession.answers`).
 struct BotHomeNotice: View {
     @Environment(AppModel.self) private var model
     let key: SessionKey
+    /// A card of this chat's own waits on the page.
+    let asks: Bool
     let open: (SessionKey) -> Void
 
     var body: some View {
-        if let session = model.session(key), let bot = BotAddress(session),
-           BotHomes.shared.moved(key, of: bot, home: session.isBotHome) {
-            NoticeBanner(text: String(localized: "\(session.botName ?? String(localized: "Bot")) has a new Home Chat. What you write here stays in this chat."),
-                         tone: .neutral, symbol: Theme.Icon.personalAgents, dismiss: { BotHomes.shared.stay(bot) }) {
-                if let home = home(of: bot) {
-                    let recover = {
-                        Haptics.tap()
-                        open(home)
-                    }
-                    Button("Go to Home Chat", action: recover).accessibilityIdentifier("bot-home-moved.open")
-                }
+        if let session = model.session(key), let bot = BotAddress(session) {
+            let answered = asks ? BotDirectory.shared.row(bot)?.answers(askedIn: key, live: session.status.isLive, group: bot.group) : nil
+            if answered != nil || BotHomes.shared.moved(key, of: bot, home: session.isBotHome) {
+                notice(session.botName ?? String(localized: "Bot"), bot: bot, answered: answered)
             }
-            .accessibilityIdentifier("bot-home-moved")
         }
+    }
+
+    private func notice(_ name: String, bot: BotAddress, answered: SessionKey?) -> some View {
+        NoticeBanner(text: words(name, answered: answered != nil), tone: .neutral, symbol: Theme.Icon.personalAgents, lineLimit: nil,
+                     dismiss: answered == nil ? { BotHomes.shared.stay(bot) } : nil) {
+            if let home = answered ?? home(of: bot) {
+                let recover = {
+                    Haptics.tap()
+                    open(home)
+                }
+                Button("Go to Home Chat", action: recover).accessibilityIdentifier("bot-home-moved.open")
+            }
+        }
+        .accessibilityIdentifier("bot-home-moved")
+    }
+
+    /// Nothing is promised of an answer the hub has not placed yet.
+    private func words(_ name: String, answered: Bool) -> String {
+        if answered {
+            return String(localized: "\(name) has a new Home Chat. Your answer to this question goes there. Messages you write here stay in this chat.")
+        }
+        return asks ? String(localized: "\(name) has a new Home Chat.")
+            : String(localized: "\(name) has a new Home Chat. What you write here stays in this chat.")
     }
 
     /// The new one, by the sessions, else by the bot's row; nil until either has it.
@@ -322,7 +340,7 @@ struct BotQuestionRow: View {
 
     private var place: String {
         let home = question.sessionId != nil && question.sessionId?.rawValue == bot.bot?.sessionId
-        let name = BotChatName.text(title: question.chatTitle, home: home, bot: bot.title)
+        let name = BotChatName.text(title: question.chatTitle, home: home, bot: bot.title, closed: question.closed)
         // An approval asks nothing in words: only its chat is said.
         let chat = question.ask == nil ? name : String(localized: "Question in \(name)")
         guard question.terminalOnly || question.sessionId == nil else { return chat }

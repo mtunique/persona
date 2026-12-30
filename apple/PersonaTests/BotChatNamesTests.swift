@@ -29,6 +29,8 @@ import PersonaWire
             #expect(try session(title: title, bot: side).botChatName == "之前的主聊天", "a Home Chat that was replaced does not read as the current one")
         }
         #expect(try session(title: "", bot: side).botChatName == "新聊天")
+        #expect(BotChatName.text(title: nil, home: false, bot: "Helper", closed: true) == "之前的主聊天", "closed with a question open, and without a name")
+        #expect(BotChatName.text(title: "Paint", home: false, bot: "Helper", closed: true) == "Paint")
         let plain = try session(title: "Fix", bot: nil)
         #expect(plain.botName == nil && plain.botChatName == nil)
         #expect(plain.chatSubtitleParts(machine: "Studio", tabShown: false, preferTab: false).full == ["Studio", "helper-folder"])

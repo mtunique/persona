@@ -63,6 +63,24 @@ import PersonaWire
         #expect(questions.map(\.terminalOnly) == [false, true])
     }
 
+    /// Orca gives the open questions of a replaced Home Chat to the new one: the hub lists such a chat closed, and only an open
+    /// chat takes its own answers. What is not said for certain is not claimed.
+    @Test func aClosedChatsQuestionIsAnsweredInTheHomeChatAndOnlyThatOne() throws {
+        let home = SessionKey(machineID: "m1", sessionID: "home1"), old = SessionKey(machineID: "m1", sessionID: "old1")
+        let row = try session(Self.waiting)
+        #expect(row.answers(askedIn: old, live: false, group: "") == home)
+        #expect(row.answers(askedIn: old, live: true, group: "") == nil, "written in since, it is open again, whatever the row still says")
+        #expect(row.answers(askedIn: SessionKey(machineID: "m1", sessionID: "side1"), live: false, group: "") == nil, "an open branch answers itself")
+        #expect(row.answers(askedIn: home, live: false, group: "") == nil && row.answers(askedIn: SessionKey(machineID: "m1", sessionID: "other"), live: false, group: "") == nil)
+        #expect(row.answers(askedIn: SessionKey(machineID: "m2", sessionID: "old1"), live: false, group: "") == nil, "another computer's")
+        #expect(row.answers(askedIn: old, live: false, group: "g2") == nil, "another hub's")
+        let unsure = [Self.waiting.replacingOccurrences(of: #""sessionId":"home1","#, with: ""), // no list has the new Home Chat yet
+                      Self.waiting.replacingOccurrences(of: #","closed":true"#, with: ""),
+                      Self.waiting.replacingOccurrences(of: #""closed":true"#, with: #""closed":true,"terminalOnly":true"#), // Orca takes it
+                      #"{"botId":"b-1","machineId":"m1","sessionId":"home1","status":"needs_you","needsYou":1}"#] // an older hub
+        for bot in unsure { #expect(try session(bot).answers(askedIn: old, live: false, group: "") == nil, "\(bot)") }
+    }
+
     @Test func anOddQuestionNeverCostsTheOthers() throws {
         let s = try session(#"{"machineId":"m1","status":"needs_you","waiting":[7,{"ask":"no id"},{"id":"a","sessionId":3,"ask":["x"],"closed":"yes"},{"id":"a","sessionId":"twice"},{"id":"b","sessionId":"s","ask":"One\n  line"}]}"#)
         let questions = try #require(s.bot?.waiting)

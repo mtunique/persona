@@ -1290,6 +1290,9 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         hiddenInAgents = try c.decodeIfPresent(Bool.self, forKey: .hiddenInAgents)
         // A bot's identity (#42034): missing, null or unreadable values read as none and never drop the session.
         bot = c.decodeLossyIfPresent(SessionBot.self, forKey: .bot)
+        // A bot's Home Chat is nobody's side session. For a second or two after the bot got a new one, the hub still files it
+        // under the one before (#50238), where a tap on the new Home Chat would open it over the old.
+        if bot?.home == true { (foldedUnder, foldedUnderMachineID, foldedAs, foldedSide) = (nil, nil, nil, nil) }
         assistantSpace = try c.decodeIfPresent(String.self, forKey: .assistantSpace).flatMap { $0.isEmpty ? nil : $0 }
         spaceKind = try c.decodeIfPresent(String.self, forKey: .spaceKind)
         host = try c.decodeIfPresent(String.self, forKey: .host)

@@ -103,6 +103,17 @@ nonisolated extension PersonalAgentSession {
         return SessionKey(group: group, machineID: bot.machineId, sessionID: session.rawValue)
     }
 
+    /// The bot's Home Chat, when that is where an answer to the question `chat` asked goes: the chat was closed with the
+    /// question open, as one is that was Home until the bot got another, and only an open chat takes its own answers. The
+    /// hub says so of that very chat (`BotWaiting.closed`); nil whenever it does not, or the Home Chat is not known yet.
+    /// `live`: the chat's own session runs. Writing in a closed chat opens it again, and its answers with it: its session
+    /// shows that within a second or two, the bot's row only after twenty and more.
+    func answers(askedIn chat: SessionKey, live: Bool, group: String) -> SessionKey? {
+        guard !live, let home = botChat(group: group), home != chat,
+              bot?.waiting.contains(where: { $0.closed && !$0.terminalOnly && self.chat(asking: $0, group: group) == chat }) == true else { return nil }
+        return home
+    }
+
     /// What its chats carry (`BotAddress`); nil for every other row and from an older hub.
     func botAddress(group: String) -> BotAddress? {
         guard let bot, let id = bot.botId else { return nil }

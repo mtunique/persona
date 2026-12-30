@@ -47902,6 +47902,29 @@
         }
       }
     },
+    "%@ has a new Home Chat.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ has a new Home Chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」は新しいホームチャットに切り替わりました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」已换了新的主聊天。"
+          }
+        }
+      }
+    },
     "%@ has a new Home Chat. What you write here stays in this chat.": {
       "extractionState": "manual",
       "localizations": {
@@ -47921,6 +47944,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "「%1$@」已换了新的主聊天。在这里写的内容仍留在当前聊天。"
+          }
+        }
+      }
+    },
+    "%@ has a new Home Chat. Your answer to this question goes there. Messages you write here stay in this chat.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ has a new Home Chat. Your answer to this question goes there. Messages you write here stay in this chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」は新しいホームチャットに切り替わりました。この質問への回答は新しいホームチャットに送られます。ここに書いたメッセージはこのチャットに残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」已换了新的主聊天。这个问题的回答会发到新的主聊天，在这里写的消息仍留在当前聊天。"
           }
         }
       }

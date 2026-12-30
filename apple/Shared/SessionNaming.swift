@@ -78,12 +78,13 @@ extension Session {
 /// Which of a bot's chats one is, said beside the bot's name wherever a chat or a question of its is shown (#50237).
 nonisolated enum BotChatName {
     /// "Home Chat" for the bot's open Home Chat, else the chat's own title; a new one has none yet. One that was Home until
-    /// the bot got another keeps Orca's "Home" or the bot's name as its title, which would read as the current one.
-    static func text(title: String?, home: Bool, bot: String) -> String {
+    /// the bot got another keeps Orca's "Home" or the bot's name as its title, which would read as the current one, or has
+    /// none. `closed`: a question waits in it though it is closed, which only a former Home Chat's does.
+    static func text(title: String?, home: Bool, bot: String, closed: Bool = false) -> String {
         if home { return String(localized: "Home Chat") }
         let own = (title ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        if own.isEmpty { return String(localized: "New Chat [Bot Chat Name]") }
-        return own == bot || own == "Home" ? String(localized: "Earlier Home Chat") : own
+        if own.isEmpty, !closed { return String(localized: "New Chat [Bot Chat Name]") }
+        return own.isEmpty || own == bot || own == "Home" ? String(localized: "Earlier Home Chat") : own
     }
 }
 

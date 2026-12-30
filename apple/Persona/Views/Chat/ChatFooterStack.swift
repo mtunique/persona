@@ -334,7 +334,9 @@ private struct ChatMainFooterView<SourceReason: View>: View {
                     DelegatedCard(answer: answered)
                 }
                 // It was its bot's Home Chat until the bot got a new one (#50237).
-                if style == .dev, viewing == nil { BotHomeNotice(key: key, open: openBotChat) }
+                if style == .dev, viewing == nil {
+                    BotHomeNotice(key: key, asks: pendingCards.contains { $0.interaction.sessionKey == key }, open: openBotChat)
+                }
                 // The last card was answered: one low-key entry to the next conversation that needs you (#4348).
                 if let next = nextNeedsYouSession {
                     NextNeedsYouStrip(title: next.assistant ? (next.title.isEmpty ? model.assistantShownName : next.title) : next.displayTitle(preferTab: model.prefersHerdrTabName(for: next))) {
@@ -815,7 +817,9 @@ extension ChatView {
     }
 
     /// "From Side Session · <its title>": the line a side session's card carries in its parent's chat (#7944).
+    /// A bot's says which of its chats asked (#50237).
     static func sideCardSource(_ side: SessionKey, _ ix: Interaction, _ model: AppModel) -> String {
+        if let place = ix.botPlace { return place }
         let title = model.session(side)?.displayTitle ?? ix.sessionTitle ?? ""
         return String(localized: "From Side Session · \(title)")
     }
