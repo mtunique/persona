@@ -595,7 +595,6 @@ func (a *app) dispositionWriteTool(ctx context.Context, raw json.RawMessage) (st
 	accountSt := *st
 	accountSt.Entries = maps.Clone(st.Entries)
 	prepared := map[string]entry.Verdict{}
-	repeatChanged := map[string]bool{}
 	for _, d := range in.Decisions {
 		rec := &entry.DispositionRecord{OpID: op.ID, Action: d.Action, Destination: d.Destination, Target: d.Target,
 			Reason: strings.TrimSpace(d.Reason), Landed: strings.TrimSpace(d.Landed), Repeat: d.Repeat, At: now}
@@ -611,7 +610,6 @@ func (a *app) dispositionWriteTool(ctx context.Context, raw json.RawMessage) (st
 				cp.Evidence = st.EntryEvidence(e)
 				cp.Verdicts = append(cp.Verdicts, verdict)
 				accountSt.Entries[id] = cp
-				repeatChanged[id] = true
 			}
 		}
 	}
@@ -716,9 +714,6 @@ func (a *app) dispositionWriteTool(ctx context.Context, raw json.RawMessage) (st
 		e.Flags = slices.DeleteFunc(e.Flags, func(f string) bool { return strings.HasPrefix(f, entry.FlagFastHot) })
 		e.Verdicts = append(e.Verdicts, verdict)
 	}
-	if len(repeatChanged) > 0 {
-		a.c.St.RecomputeProvenanceCacheForEntriesLocked(repeatChanged)
-	}
 	if err := a.c.St.SaveReleasingLock(); err != nil {
 		return "", fmt.Errorf("ledger op %s committed; correction registration not saved: %w", op.ID, err)
 	}
@@ -763,7 +758,6 @@ func (a *app) undoDispositionLocked(h *ledger.Holder, id string) (string, error)
 		}
 		op, _ = h.Snapshot().DispositionOperation(id)
 	}
-	repeatChanged := map[string]bool{}
 	for _, cid := range op.Disposition.CorrectionIDs {
 		e := a.c.St.MutateEntry(cid)
 		if e == nil {
@@ -775,9 +769,6 @@ func (a *app) undoDispositionLocked(h *ledger.Holder, id string) (string, error)
 		for _, v := range e.Verdicts {
 			if v.Disposition != nil && v.Disposition.OpID == id {
 				pendingDay = v.Disposition.PendingDay
-				if v.Disposition.Repeat {
-					repeatChanged[cid] = true
-				}
 				continue
 			}
 			kept = append(kept, v)
@@ -787,9 +778,6 @@ func (a *app) undoDispositionLocked(h *ledger.Holder, id string) (string, error)
 		if !hadFast && pendingDay != "" {
 			entry.SetFastHot(e, pendingDay)
 		}
-	}
-	if len(repeatChanged) > 0 {
-		a.c.St.RecomputeProvenanceCacheForEntriesLocked(repeatChanged)
 	}
 	if err := a.c.St.SaveReleasingLock(); err != nil {
 		return "", err
