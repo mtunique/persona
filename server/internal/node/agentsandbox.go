@@ -15,7 +15,9 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -303,7 +305,7 @@ var codexManagedConfig = []string{"/etc/codex/managed_config.toml", "/etc/codex/
 // codexInner says why a Codex started with argv (codex and its arguments) in cwd may run its own sandbox or its tools
 // elsewhere, "" only when it is sure to run them itself with none (danger-full-access in its own process):
 //   - on an app-server of its own (--remote), or with no flag that keeps a 0.163 off the shared daemon
-//     (codexOwnProcess), its tools run in a process Persona did not start: wrapping the TUI would not reach them;
+//     (codexstart.OwnProcess), its tools run in a process Persona did not start: wrapping the TUI would not reach them;
 //   - an administrator's config, or a project's .codex/config.toml, may say otherwise: not knowing is not wrapping;
 //   - otherwise its mode is, first to last: --dangerously-bypass-approvals-and-sandbox / --yolo, -s / --sandbox /
 //     --full-auto, the profile's sandbox_mode (-p, else config's profile), -c sandbox_mode, config's sandbox_mode,
@@ -318,7 +320,7 @@ func codexInnerReason(argv, env []string, cwd, home string) *sandbox.StatusReaso
 	if codexOnRemote(argv) {
 		return sandbox.NewStatusReason("node-doctor.sandbox_codex_remote", nil)
 	}
-	if codexOwnProcess(argv) == "" {
+	if codexstart.OwnProcess(argv) == "" {
 		return sandbox.NewStatusReason("node-doctor.sandbox_codex_shared", nil)
 	}
 	for _, f := range codexManagedConfig {
@@ -393,7 +395,7 @@ func codexSandboxModeReason(argv, env []string, home string, configPaths ...stri
 			k, v, _ := strings.Cut(kv, "=")
 			k = strings.TrimSpace(k)
 			switch {
-			case k == "default_permissions" && tomlWord(v) == codexReadOnlyNetworkProfile:
+			case k == "default_permissions" && tomlWord(v) == codex.ReadOnlyNetworkProfile:
 				if mode == "" {
 					mode = "read-only"
 				}

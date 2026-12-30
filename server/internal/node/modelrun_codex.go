@@ -12,12 +12,14 @@ import (
 
 	"github.com/nwverse/persona/server/internal/modelhttp/sourceproxy"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // codexResolvePorts supplies the node-owned source attribution, shim rewrite
@@ -39,7 +41,7 @@ func (n *Node) codexRunDeps() modelpool.CodexRunDeps {
 		modelpool.NewCodexExecDeps(codexstart.StartProgram, agentExecutableOnDisk, killGroupOnCancel),
 		n.modelRunCodexCommand,
 		checkOutput,
-		func(s string) string { return clipText(redactCheck(s), 400) },
+		func(s string) string { return textfmt.ClipText(redactCheck(s), 400) },
 	)
 }
 
@@ -155,7 +157,7 @@ func (n *Node) resolveAuditedCodexRun(launch Probe, bin, dir string) (string, []
 	}
 	var seen []string
 	if launch.File != "" && launch.Agent == "" {
-		if codexCLIExecutable(launch.File) {
+		if codexdiscovery.IsCLIExecutable(launch.File) {
 			bin, launch.Agent = launch.File, "codex"
 		} else {
 			sp, err := scriptProbeIn(launch.File, n.home, nil)
@@ -173,7 +175,7 @@ func (n *Node) resolveAuditedCodexRun(launch Probe, bin, dir string) (string, []
 		return "", nil, nil, refuse
 	}
 	maps.Copy(env, launch.Env)
-	if launch.File != "" && !codexCLIExecutable(launch.File) {
+	if launch.File != "" && !codexdiscovery.IsCLIExecutable(launch.File) {
 		seen = append(seen, launch.File)
 	}
 	if bin == "" && filepath.IsAbs(launch.program) {
@@ -186,7 +188,7 @@ func (n *Node) resolveAuditedCodexRun(launch Probe, bin, dir string) (string, []
 			bin = cmdrules.ResolveBareExec("codex", env["PATH"], dir)
 		}
 	}
-	finalBin, finalArgs, finalEnv, missing, refused := nodekit.PeelCodexWrapperChain(bin, env["PATH"], dir, n.home, env, launch.Args, seen, codexCLIExecutable, codexWrapperProbeFn)
+	finalBin, finalArgs, finalEnv, missing, refused := nodekit.PeelCodexWrapperChain(bin, env["PATH"], dir, n.home, env, launch.Args, seen, codexdiscovery.IsCLIExecutable, codexWrapperProbeFn)
 	if missing {
 		return "", nil, nil, errors.New("model.run: Codex executable not found")
 	}

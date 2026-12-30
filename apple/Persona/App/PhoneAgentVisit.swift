@@ -176,7 +176,12 @@ import PersonaWire
     @ObservationIgnored private var restoring = false
     // The detail fetch may be shared. Invalidate only this intent, never the reader owned by AppModel.
     @ObservationIgnored private(set) var pending: Int?
-    private(set) var selected: SessionKey?
+    /// Unobserved mirror of `selected` for `AppModel.protectedSessionKeys()` so cell eviction never subscribes
+    /// row views to `phoneChats.agents.selected` (P5).
+    @ObservationIgnored private(set) var selectedNow: SessionKey?
+    private(set) var selected: SessionKey? {
+        didSet { selectedNow = selected }
+    }
     private(set) var pairingReset = 0
 
     init(defaults: UserDefaults) { self.defaults = defaults }

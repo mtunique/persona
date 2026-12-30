@@ -71,6 +71,10 @@ group and filters. Choose `req` for requests, `in` or `out` for input or output 
 and `cache_read` or `cache_write` for cached tokens. Total tokens are the default.
 
 Report the requested count and unit. Check that the reply echoes an explicit metric.
+If `omitted_ties` is present, say how many more entries tied with the last row.
+For example, with one positive result and `omitted_ties: 2`, three groups share the lead.
+In a longer list the tie can be below first place. Keep the requested list length.
+
 Never re-sort a short token ranking to answer a different question. For all ties
 or an older command without metric support, use the complete `usage_summary`
 breakdown for that same scope and compare the requested field. A zero count across
@@ -87,6 +91,18 @@ Use `token_count` for total tokens. For all dates tied for first, request
 Give the range and `recorded_days`. A missing date has no matching records.
 Today's count can still change. If the command lacks the day dimension, explain
 the limitation. Never rank the zero-filled trend as if every date had records.
+
+## Follow up about a specific day
+
+For “Which model used the most tokens that day?”, use the date from the ranked
+day's `name` in its reporting time zone. For example, call `usage_summary` with
+`{"range":"date","date":"2026-11-11","group_by":"model"}`. Report the total and
+all tied leaders. For a short ranking use `usage_top` with the same range and date.
+Keep any filters and the requested measure. Omit `date` for other ranges.
+
+Check the returned dates and time zone. If `recorded_days` is zero, say that
+no matching records were found. If the tool cannot report that date, explain
+the limitation. Never substitute the leader for the whole period.
 
 ## Changes over complete days
 

@@ -9,7 +9,12 @@ import UIKit
     static let setting = "labs.phoneChats"
     private let defaults: UserDefaults
     let agents: PhoneAgentVisit
-    private(set) var enabled: Bool
+    /// Unobserved mirror of `enabled` for `AppModel.protectedSessionKeys()` so cell eviction never subscribes
+    /// row views to `phoneChats.enabled` (P5).
+    @ObservationIgnored private(set) var enabledNow: Bool
+    private(set) var enabled: Bool {
+        didSet { enabledNow = enabled }
+    }
     /// Only a change of this switch writes its key. An explicit opt-out still has trial
     /// preferences to invalidate when a pairing goes; an untouched device has none.
     @ObservationIgnored private(set) var hasRun: Bool
@@ -60,7 +65,9 @@ import UIKit
     init(defaults: UserDefaults, phone: Bool) {
         self.defaults = defaults
         agents = PhoneAgentVisit(defaults: defaults)
-        enabled = phone && defaults.bool(forKey: Self.setting)
+        let isEnabled = phone && defaults.bool(forKey: Self.setting)
+        enabled = isEnabled
+        enabledNow = isEnabled
         hasRun = phone && defaults.object(forKey: Self.setting) != nil
     }
 

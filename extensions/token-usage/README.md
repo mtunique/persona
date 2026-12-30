@@ -80,8 +80,13 @@ For “Which model handled the most requests today?”, use `usage_top` with
 `{"range":"today","dim":"model","metric":"req","n":1}`. Choose `in`, `out`,
 `cache_read` or `cache_write` for one token component. The tool ranks the entire
 filtered breakdown by that count before limiting the list. Ties sort by name.
-An explicit `metric` is echoed in the reply. Omit it for the original total-token
-ranking and response. The change report ranks differences between periods instead.
+An explicit `metric` is echoed in the reply. Omit it to rank by total tokens.
+The change report ranks differences between periods instead.
+
+If the limit cuts through a tie, `omitted_ties` counts additional entries with
+the same value as the last row. For counts of 12, 7, 7 and 2, asking for two
+results returns 12 and 7 with `omitted_ties: 1`. The leader is still unique.
+Asking for three returns both rows with 7 and omits the field.
 
 For “Which three days had the most requests in the last 30 days?”, use
 `usage_top` with `{"range":"30d","dim":"day","metric":"req","n":3}`.
@@ -92,6 +97,14 @@ Each row includes `token_count` even when ranking by requests.
 `recorded_days` counts matching dates before the limit. A day with requests and
 zero tokens still qualifies. Dates with no matching records appear as zeros in
 the daily trend and are omitted from the ranking. Today can still be in progress.
+
+For “Which model used the most tokens on that day?”, take the date from the
+ranked day's `name`. For example, call `usage_summary` with
+`{"range":"date","date":"2026-11-11","group_by":"model"}`. For a short list
+of computers on that date, use `usage_top` with the same range and date and
+`"dim":"machine"`. Keep any filters. The date must be today or earlier in the
+reporting time zone. A result with `recorded_days: 0` means no matching records
+were found. History may be incomplete or the date may be outside retention.
 
 For “Which model used the most tokens last month?”, use
 `usage_summary` with `{"range":"last_month","group_by":"model"}`. For the top three computers

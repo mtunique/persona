@@ -56,7 +56,9 @@ import {
   type IntegrationsRoute,
 } from "../../lib/settings-href";
 import { useStore } from "../../lib/store";
-import { useManagerTaskContracts } from "../../lib/todos-split";
+import type { FeatureDecision } from "../../lib/types";
+import { useManagerTaskContractsReadOnly } from "../../lib/todos-split";
+import { watchRoster } from "../../lib/managers";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { subscribeLocalUILab } from "../../lib/ui-lab-preferences";
 import { localUILabChoice } from "../../lib/labs-catalog";
@@ -147,6 +149,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const picked = useChosenManager();
   const targetManager = useShownManager();
   const assistantStore = useStore((s) => s.assistant);
+  const hubFeatures = useStore((s) => s.features);
   const [verifiedProfile, setVerifiedProfile] = useState<{
     manager: string;
     owner: string;
@@ -154,8 +157,6 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     profile: Record<string, unknown>;
   } | null>(null);
   const hasInboxSources = useInboxSourcesShown() === true;
-  const taskContracts = useManagerTaskContracts(targetManager);
-  const taskWorkspace = taskContracts && moduleOn("task-workspace");
   const keepPanelOpen = useKeepPanelComposerOpen();
   const scrollMode = useSyncExternalStore(subscribeSettingsScrollMode, readSettingsScrollMode, () => false);
   const focusMode = useSyncExternalStore(subscribeSettingsFocusMode, readSettingsFocusMode, () => false);
@@ -179,15 +180,21 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const [wideIntegrations, setWideIntegrations] = useState(false);
   const [spiedCategory, setSpiedCategory] = useState<V2CategoryId | null>(null);
   const [layoutReturn, setLayoutReturn] = useState<{ sourceLabel: string } | null>(null);
+  const integrationAddress = useMemo(
+    () => readIntegrationsAddress(loc.search, loc.path, loc.hash),
+    [loc.search, loc.path, loc.hash],
+  );
+  const addressUnavailable = integrationAddress?.route.view.kind === "unavailable";
+  const taskContracts = useManagerTaskContractsReadOnly(targetManager);
+  useEffect(() => {
+    if (!addressUnavailable) watchRoster();
+  }, [addressUnavailable]);
+  const taskWorkspace = taskContracts && moduleOn("task-workspace");
   const resolvedRoute = useMemo(() => {
     return resolveSettingsV2Route(new URL(loc.path + loc.search + loc.hash, "https://example.invalid"), {
       taskWorkspace,
     });
   }, [loc.path, loc.search, loc.hash, taskWorkspace]);
-  const integrationAddress = useMemo(
-    () => readIntegrationsAddress(loc.search, loc.path, loc.hash),
-    [loc.search, loc.path, loc.hash],
-  );
   const legacySub = resolvedRoute?.integrationSub;
   const integration = useMemo(() => integrationAddress?.route ??
     (legacySub ? decodeIntegrationsRoute("integrations", legacySub, queryParams) : undefined),
@@ -553,15 +560,19 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
       ? (assistantStore as unknown as Record<string, unknown> | null)
       : null;
   const hasDirectionDecisionsWait = typeof shownAssistant?.direction_decisions_wait === "boolean";
+  const shownFeatures = Array.isArray(shownAssistant?.features)
+    ? (shownAssistant.features as FeatureDecision[])
+    : null;
   const searchResults = useMemo(
-    () => searchV2Settings(query, hasInboxSources, hasWebShells, taskWorkspace, assistantStore?.features, hasDirectionDecisionsWait),
-    [query, hasInboxSources, hasWebShells, taskWorkspace, moduleStates, assistantStore?.features, hasDirectionDecisionsWait],
+    () => searchV2Settings(query, hasInboxSources, hasWebShells, taskWorkspace, shownFeatures, hasDirectionDecisionsWait, { hubFeatures }),
+    [query, hasInboxSources, hasWebShells, taskWorkspace, moduleStates, shownFeatures, hasDirectionDecisionsWait, hubFeatures],
   );
 
-  // When "Modified only" is active on an explicit ?manager= that differs from the global assistant store
-  // and the current page has not reported its verified profile yet, fetch and verify that target assistant lazily.
+  // When "Modified only" or Settings search is active on an explicit ?manager= that differs from the global
+  // assistant store and the current page has not reported its verified profile yet, fetch that target assistant lazily.
+  const hasSearchQuery = query.trim().length > 0;
   useEffect(() => {
-    if (!modifiedOnly || !explicitManager || storeMatchesExplicit || verifiedForExplicit) return;
+    if ((!modifiedOnly && !hasSearchQuery) || !explicitManager || storeMatchesExplicit || verifiedForExplicit) return;
     const controller = new AbortController();
     const fetchOwner = owner;
     const fetchRoute = routeCategory;
@@ -576,7 +587,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [modifiedOnly, explicitManager, storeMatchesExplicit, verifiedForExplicit, owner, routeCategory]);
+  }, [modifiedOnly, hasSearchQuery, explicitManager, storeMatchesExplicit, verifiedForExplicit, owner, routeCategory]);
 
   // Lazy computation: only scan localStorage / assistant fields when the "Modified only" filter is turned ON.
   const hasHiddenModules = useSyncExternalStore(subscribeModuleSwitches, () => modifiedOnly && readModuleSwitches().some(Boolean));
@@ -606,7 +617,10 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   // Integrations owns its detail routes and keeps their shared host mounted as the address changes.
   const page = routeCategory === "integrations" ? routeCategory : `${routeCategory}/${sub ?? ""}`;
-  const pageKey = effectiveAssistantScoped ? `${page}@${explicitManager ?? targetManager}` : page;
+  const pageKey =
+    effectiveAssistantScoped || routeCategory === "labs" || (routeCategory === "appearance" && Boolean(explicitManager))
+      ? `${page}@${explicitManager ?? targetManager}`
+      : page;
   const widePage = routeCategory === "integrations" || routeCategory === "interface-layout";
   const useTocLayout = !listed && !widePage && !streamActive;
   // An anchor scroll must measure the page without the entrance transform.
@@ -785,10 +799,14 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   const handleSearchPick = (item: V2SearchResult) => {
     setQuery("");
+    const carriesManager =
+      categoryMeta(item.category).assistantScoped
+      || item.category === "labs"
+      || (item.category === "appearance" && item.anchor === "sidebar-keep-place");
     navigateCategory(item.category, {
       sub: item.integrationSub,
       anchor: item.anchor,
-      manager: categoryMeta(item.category).assistantScoped ? explicitManager : undefined,
+      manager: carriesManager ? explicitManager : undefined,
     });
   };
   const search: SearchProps = {
@@ -1075,8 +1093,13 @@ function SettingsSearchBox({
             onQuery("");
           } else if (e.key === "Enter" && query.trim() && !composing(e.nativeEvent)) {
             e.preventDefault();
-            if (results.categories.length) onPick(results.categories[0].id);
-            else if (results.items.length) onSearchItem(results.items[0]);
+            const topItem = results.items[0];
+            const topCat = results.categories[0];
+            if (topItem && (!topCat || (topItem.score ?? 0) > (results.topCategoryScore ?? 0))) {
+              onSearchItem(topItem);
+            } else if (topCat) {
+              onPick(topCat.id);
+            }
           }
         }}
         placeholder={t("settings.search_placeholder_settings")}

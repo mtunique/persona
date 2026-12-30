@@ -1387,7 +1387,7 @@ extension ChatView {
                 .overlay(alignment: .bottom) {
                     if !floatingCollapsed {
                         Self.footerFog(under: under, floatsComposer: floatsComposer,
-                                       hasStatusRows: style == .assistant || footerPlan != nil, layout: layout)
+                                       hasStatusRows: hasFooterStatusBackdrop, layout: layout)
                     }
                 }
                 // The navigator and the arrow keep to the part of the list over the footer.
@@ -1445,6 +1445,11 @@ extension ChatView {
             // Never wider than the page offers, whatever it holds (#18438). Pinning leading alignment keeps
             // the action bar and composer horizontally anchored across keyboard height transitions (#32101).
             .frame(minWidth: .zero, maxWidth: .infinity, alignment: .leading)
+            .background {
+                if !compactFloatingLayoutCollapsed && hasFooterStatusBackdrop {
+                    Theme.pageBackground.ignoresSafeArea(.container, edges: .bottom)
+                }
+            }
             .layoutPriority(usesShellComposer ? 1 : 0)
             #if os(iOS)
             .overlay(alignment: .top) { MessageCopyToast(menu: menu) }
@@ -1836,6 +1841,13 @@ extension ChatView {
                     EmptyStateView(symbol: Theme.Icon.conversation, title: String(localized: "No messages yet"), message: String(localized: "Send a message to get started."))
                         .flippedBack().accessibilityIdentifier("chat-empty-placeholder")
                 }
+            case .historyNotFound:
+                ItemsLoadErrorHintView(
+                    canCompose: canComposeHistoryNotFound,
+                    retrying: store.retryingItems,
+                    onRetry: { model.retryLoadItems(shownKey) }
+                )
+                .flippedBack()
             case .none: EmptyView()
             }
             #if canImport(PersonaAgentSwitch)
@@ -1884,6 +1896,29 @@ extension ChatView {
 
     var assistantRetryLabel: String? {
         !backgroundActivity && isAssistantConversation ? model.liveRetry(shownKey)?.attemptText : nil
+    }
+
+    var canComposeHistoryNotFound: Bool {
+        let currentSession = session
+        let offlineManager: Bool
+        if let s = currentSession {
+            offlineManager = model.offlineManager(of: s) != nil
+        } else {
+            offlineManager = model.assistantItemManagers[key]
+                .flatMap { model.managerRosters[key.group]?.offlineManager(of: $0) } != nil
+        }
+        let offlineCannotHold = currentSession.map { model.offlineAgent($0)?.canHold == false } ?? false
+        let healthWritable = model.link(key.group)?.loadsHealth == true
+        return ItemsLoadErrorHintView.canCompose(
+            backgroundActivity: backgroundActivity,
+            viewingSubagent: viewedAgent != nil,
+            viewingHistory: editBranches.viewingHistory,
+            session: currentSession,
+            canAutoResumeStopped: canAutoResumeStopped(),
+            offlineManager: offlineManager,
+            offlineCannotHold: offlineCannotHold,
+            healthWritable: healthWritable
+        )
     }
 
     func transientRows(lines: [ChatLine], pending: [PendingMessage]) -> [ChatStackRow] {
@@ -2078,6 +2113,7 @@ extension ChatView {
         // Two statements: as one expression Swift 6.2 could not type-check it in time.
         let list = ScrollView {
             chatRows(store: store, lines: lines, pending: pending, questionLayout: questionLayout)
+                .environment(\.markdownUnboundedProse, usesUnboundedMarkdownProse)
                 .frame(maxWidth: readingMeasure, alignment: .leading)
                 .frame(maxWidth: .infinity)
                 // A long code block's title bar stays under the header while the block scrolls (#25186).

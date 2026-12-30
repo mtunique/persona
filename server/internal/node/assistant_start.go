@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/turnresume"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -76,19 +77,10 @@ func (n *Node) claudeResumeFallback(id, configDir string, requireTranscript bool
 		return sessionScopeWithin(n.sessionScope.claude, filepath.Join(dir, "projects")) &&
 			nodekit.ClaudeProfileHasTranscript(dir, id, n.scopedTranscriptAllows)
 	}
-	var blocked []string
-	if d := n.cdirs; d != nil {
-		d.mu.Lock()
-		blocked = slices.Clone(d.blocked)
-		d.mu.Unlock()
+	if !n.claudeDirsOwner().ResumeProfileAllowed(dir) {
+		return false
 	}
-	def := n.expandClaudeDir(n.defaultClaudeDir())
-	// An unavailable real path leaves the spelling for the exclusion checks.
-	real, _ := filepath.EvalSymlinks(dir)
-	defReal, _ := filepath.EvalSymlinks(def)
-	localProfile := filepath.Dir(dir) == filepath.Join(n.dir, "profiles")
-	return !n.claudeProfileExcluded(dir, real, def, defReal, blocked, n.lazyOwnPersona(), localProfile) &&
-		(!requireTranscript || nodekit.ClaudeProfileHasTranscript(dir, id, nil))
+	return !requireTranscript || nodekit.ClaudeProfileHasTranscript(dir, id, nil)
 }
 
 // assistantStartupRefusal is for startup failures before assistantSend calls the input writer.
@@ -120,7 +112,7 @@ func (n *Node) spawnAssistantWith(id, cwd, launcher string, resume, spare bool, 
 	defer done()
 	agent := n.agentOf(launcher)
 	if isGuest, isRoom, guestKind, guestTools, _ := n.guestSessionInfo(id, cwd); isGuest {
-		if checkGuestToolsForKind(guestKind, guestTools) != nil {
+		if sessionassistant.CheckGuestToolsForKind(guestKind, guestTools) != nil {
 			if isRoom {
 				return nil, errRoomRecord
 			}
@@ -169,7 +161,7 @@ func (n *Node) claudeAssistantMCPFlags(id, cwd string, toolSet string, inbox boo
 		st, _ := n.state.get(id)
 		return nodekit.GuestMCPFlags(n.bin, nodekit.AssistantMCPEnv(id, n.dir), kind,
 			meetingGuestDefaultBuiltinTools, meetingGuestWebReadBuiltinTools, guestTools,
-			meetingWebReadAllowed(kind, st.GuestWebRead), kind == guestMeeting), false
+			sessionassistant.MeetingWebReadAllowed(kind, st.GuestWebRead), kind == guestMeeting), false
 	}
 	if n.isVisitorSession(id) {
 		return n.visitorMCPAndTools(id), false
@@ -233,7 +225,9 @@ func (n *Node) assistantCLICommand(shell, launcher, cwd string, itself bool, arg
 	if _, managed := n.managedLauncher(launcher); !managed {
 		base := env
 		argv, env, _ = wrapAgent("assistant", n.home, n.dir, cwd, settingsArgs(args),
-			func() *sandbox.StatusReason { return claudeInnerReason(args, base, cwd, n.home, n.claudeConfigDirs()) }, argv, env, n.logger.Printf)
+			func() *sandbox.StatusReason {
+				return claudeInnerReason(args, base, cwd, n.home, n.claudeDirsOwner().ConfigDirs())
+			}, argv, env, n.logger.Printf)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env = cwd, env
@@ -290,7 +284,7 @@ func (n *Node) spawnClaudeWithOS(goos, id, cwd, launcher string, resume, spare b
 		n.logVisitorWithoutIsolation(id, launcher)
 	}
 	if isGuest {
-		if checkGuestToolsForKind(guestKind, guestTools) != nil {
+		if sessionassistant.CheckGuestToolsForKind(guestKind, guestTools) != nil {
 			if isRoom {
 				return nil, errRoomRecord // a meeting's room never runs with the assistant's tools
 			}
@@ -396,7 +390,7 @@ func (n *Node) spawnClaudeWithOS(goos, id, cwd, launcher string, resume, spare b
 		if settingsErr != nil {
 			return nil, settingsErr
 		}
-		args = append(args, guestSettingArgs()...)
+		args = append(args, sessionassistant.GuestSettingArgs()...)
 	} else if visitor { // none of the owner's Claude Code setup, CLAUDE.md, rules, or auto-memory
 		if settings, settingsErr = n.visitorSettingsFile(id, cwd, configPath, settings, hooks == ""); settingsErr != nil {
 			return nil, settingsErr
@@ -417,7 +411,7 @@ func (n *Node) spawnClaudeWithOS(goos, id, cwd, launcher string, resume, spare b
 	if !isolated && !proto.IsExternalLauncher(launcher) {
 		fixedEffort = n.fixedAssistantEffort(cwd, configPath, settings, compaction)
 		_, wanted := n.tuiStartModes(id, "", execution)
-		if err := checkFixedAssistantEffort(fixedEffort, wanted); err != nil {
+		if err := nodeassistant.CheckFixedAssistantEffort(fixedEffort, wanted); err != nil {
 			return nil, err
 		}
 	}
@@ -507,7 +501,7 @@ func (n *Node) spawnClaudeWithOS(goos, id, cwd, launcher string, resume, spare b
 		}
 	}()
 	if runner != nil {
-		gateEnv = nodeassistant.RunnerGateEnv(gateEnv, runner.Endpoints().GateBase, n.gateProxyAddr())
+		gateEnv = nodeassistant.RunnerGateEnv(gateEnv, runner.Endpoints().GateBase, n.gates().Addr())
 	}
 	env = identity.Environment(env, gateEnv...)
 	if guest {
@@ -563,7 +557,7 @@ func (n *Node) spawnClaudeWithOS(goos, id, cwd, launcher string, resume, spare b
 			inputJournal, inputLaunch = n.tuiInputPath(id), newUUID()
 			printCmd := n.assistantCLICommand(shell, launcher, cwd, itself, full, env)
 			cmd, tuiLine = n.assistantTUICommand(tuiSpec{Session: id, Cwd: cwd, Resume: resume, AcceptBypass: tuiMode == proto.ModeBypass,
-				ConfigDirs: slices.Compact(append([]string{envValue(env, "CLAUDE_CONFIG_DIR")}, n.claudeConfigDirs()...)), SubmitConfirm: execution.TUISubmitConfirm,
+				ConfigDirs: slices.Compact(append([]string{envValue(env, "CLAUDE_CONFIG_DIR")}, n.claudeDirsOwner().ConfigDirs()...)), SubmitConfirm: execution.TUISubmitConfirm,
 				InputJournal: inputJournal, InputLaunch: inputLaunch}, interactive, printCmd)
 		}
 	}
@@ -731,10 +725,6 @@ func (n *Node) fixedAssistantEffort(cwd, configPath, settings string, c assistan
 		}
 	}
 	return ""
-}
-
-func checkFixedAssistantEffort(fixed, want string) error {
-	return nodeassistant.CheckFixedAssistantEffort(fixed, want)
 }
 
 // A local launcher (proto.ManagedLauncher.Local) is registered as Claude Code, but what it runs is the computer's own

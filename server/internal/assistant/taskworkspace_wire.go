@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
 	"github.com/nwverse/persona/server/internal/assistant/task/stages"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistant/todo/journey"
 	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
@@ -120,7 +121,7 @@ func (h taskWorkspaceHost) PRExclusions(ctx context.Context, ids []string) (map[
 			return nil, err
 		}
 		for id, rows := range bindings {
-			out[id] = repository.ExcludedPRKeys(rows, nil, normalizePRKey)
+			out[id] = repository.ExcludedPRKeys(rows, nil, taskapp.NormalizePRURL)
 		}
 		return out, nil
 	}
@@ -130,7 +131,7 @@ func (h taskWorkspaceHost) PRExclusions(ctx context.Context, ids []string) (map[
 			if err != nil {
 				return nil, err
 			}
-			out[id] = repository.ExcludedPRKeys(rows, nil, normalizePRKey)
+			out[id] = repository.ExcludedPRKeys(rows, nil, taskapp.NormalizePRURL)
 		}
 	}
 	return out, nil
@@ -139,7 +140,7 @@ func (h taskWorkspaceHost) PRExclusions(ctx context.Context, ids []string) (map[
 func mergeTrainTaskEntries(todo Todo, excluded map[string]bool) []mergetrain.Entry {
 	var entries []mergetrain.Entry
 	add := func(status stages.TodoPRStatus) {
-		if status.State != "open" || excluded[normalizePRKey(status.URL)] {
+		if status.State != "open" || excluded[taskapp.NormalizePRURL(status.URL)] {
 			return
 		}
 		repo, number, pr, ok := mergetrain.ParsePRURL(status.URL)
@@ -236,7 +237,7 @@ func (h taskWorkspaceHost) AskWaiting(ctx context.Context, task workspace.TraceT
 	ask, readable, found := s.accept.Read(todo.ID)
 	question, questionFound, questionErr := askround.FindAskTodoRecordChecked(ctx, s, &s.askTodos, todo.ID)
 	waiting, cannotWaiting, since := false, false, time.Time{}
-	if found && (ask.Open(taskFacts(todo)) || ask.Conclusion && ask.Outcome == acceptance.OutcomeCannot && ask.AcceptedAt.IsZero() && ask.Waits(taskFacts(todo), s.settings(ctx).OrchestrationPolicy, false) || ask.Blocked() && todo.DoneAt == nil && !ask.Stale(taskFacts(todo)) || s.accept.OutsideWaits(todo.ID)) {
+	if found && (ask.Open(taskFacts(todo)) || ask.Conclusion && ask.Outcome == acceptance.OutcomeCannot && ask.AcceptedAt.IsZero() && ask.Waits(taskFacts(todo), s.settings(ctx).Permissions.SavedPolicy(), false) || ask.Blocked() && todo.DoneAt == nil && !ask.Stale(taskFacts(todo)) || s.accept.OutsideWaits(todo.ID)) {
 		waiting, since, cannotWaiting = true, ask.AskedAt, found && ask.Conclusion && ask.Outcome == acceptance.OutcomeCannot
 	}
 	if !waiting && questionErr == nil && questionFound && todo.DoneAt == nil && !question.ByDefault && question.AnsweredAt.IsZero() && question.DroppedAt.IsZero() && !question.Held(time.Now()) {

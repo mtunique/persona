@@ -2238,4 +2238,36 @@ import Testing
             #expect(!bar.editing && bar.tabs.map(\.id) == ["assistant", "agents", "more"])
         }
     }
+
+    @Test func agentsListKeepsNominalPhoneFilterAndSectionBoundaries() throws {
+        let apple = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let listView = try String(contentsOf: apple.appending(path: "Persona/Views/Chats/AgentsListView.swift"), encoding: .utf8)
+        for decl in [
+            "private struct AgentsListTopSectionsView: View",
+            "private struct AgentsPhoneFiltersView: View",
+            "private struct AgentsPhoneSectionsView: View",
+            "private struct AgentsPinnedSectionView: View",
+            "private struct AgentsByRecentListView: View",
+        ] {
+            #expect(listView.contains(decl), "AgentsListView.swift must keep nominal View boundary `\(decl)`")
+        }
+        let marker = "func agentList("
+        let styledMarker = "func styledAgentList"
+        let start = try #require(listView.range(of: marker)?.lowerBound)
+        let end = try #require(listView.range(of: styledMarker)?.lowerBound)
+        let agentListBody = String(listView[start..<end])
+        #expect(agentListBody.contains("AgentsListTopSectionsView("))
+        #expect(agentListBody.contains("AgentsPhoneSectionsView("))
+        #expect(agentListBody.contains("AgentsPinnedSectionView("))
+        #expect(agentListBody.contains("AgentsByRecentListView("))
+        #expect(!agentListBody.contains("phoneGroups("), "agentList(...) must delegate phone sections through AgentsPhoneSectionsView")
+        #expect(!agentListBody.contains("phoneFilters("), "agentList(...) must keep phone filters inside AgentsListTopSectionsView")
+        #expect(!agentListBody.contains("AnyView("), "agentList(...) must not introduce inner AnyView wrappers")
+
+        let topStart = try #require(listView.range(of: "private struct AgentsListTopSectionsView: View")?.lowerBound)
+        let topEnd = try #require(listView.range(of: "private struct AgentsListUnreadSectionsView: View")?.lowerBound)
+        let topBody = String(listView[topStart..<topEnd])
+        #expect(topBody.contains("AgentsPhoneFiltersView("))
+        #expect(!topBody.contains("AnyView("))
+    }
 }

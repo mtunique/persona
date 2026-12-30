@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/task/briefs"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -603,7 +604,7 @@ func (s *Service) driftCheckPolicyBlocked(ctx context.Context, to string, t Todo
 // driftCheckStillValid reports whether a persisted DriftCheck advisory on a queued signal
 // remains valid for the task's current policy, round, reopen generation, state, and privacy boundary.
 func (s *Service) driftCheckStillValid(ctx context.Context, to string, t Todo, e prompts.SuperviseEntry, g superviseSignal) bool {
-	if g.DriftCheck == "" || !s.modelLedOrchestration(ctx) {
+	if g.DriftCheck == "" || !s.autonomousOrchestration(ctx) {
 		return false
 	}
 	v := t.Supervision
@@ -621,7 +622,7 @@ func (s *Service) driftCheckStillValid(ctx context.Context, to string, t Todo, e
 
 func driftCheckSignalEligible(g superviseSignal) bool {
 	switch g.Kind {
-	case sigReview, sigIdle, sigUnjudged, sigStalled, sigNoProgress, sigLoopNoop,
+	case supervisequeue.SigReview, sigIdle, supervisequeue.SigUnjudged, sigStalled, sigNoProgress, sigLoopNoop,
 		sigAllStopped, sigInterrupted, sigTimedOut, sigOverdue, sigEstimateDue, sigStuck:
 		return true
 	case sigReport:
@@ -725,7 +726,7 @@ func shouldTriggerDriftCheck(t Todo, brief *briefs.TaskBrief, g superviseSignal,
 	nonCode := isNonCodeOrNoDiffPhase(t, brief)
 
 	// Avoid duplicating work right after a clean code-diff independent review on a 0/1-round task.
-	if g.Kind == sigReview && hasFreshCleanAutoReview(v) && v.Round < driftCheckMinRounds && stalled < driftCheckMinRounds {
+	if g.Kind == supervisequeue.SigReview && hasFreshCleanAutoReview(v) && v.Round < driftCheckMinRounds && stalled < driftCheckMinRounds {
 		return false, ""
 	}
 
@@ -751,7 +752,7 @@ func shouldTriggerDriftCheck(t Todo, brief *briefs.TaskBrief, g superviseSignal,
 		}
 	}
 
-	if nonCode && g.Kind == sigReview && v.Round >= 1 {
+	if nonCode && g.Kind == supervisequeue.SigReview && v.Round >= 1 {
 		return true, "non_code_rework_review"
 	}
 
@@ -993,7 +994,7 @@ func (s *Service) resolveDriftCheckModel(ctx context.Context) (driftChatModel, b
 // conversation to. Always fail-open: returns ("", 0, zero, attempted) on any skip, policy block,
 // throttle, or error.
 func (s *Service) evaluateTaskDriftCheck(ctx context.Context, budget *driftDigestBudget, to string, e prompts.SuperviseEntry, g superviseSignal) (advisory string, round int, reopenedAt time.Time, attempted bool) {
-	if !s.modelLedOrchestration(ctx) || strings.TrimSpace(g.Todo) == "" {
+	if !s.autonomousOrchestration(ctx) || strings.TrimSpace(g.Todo) == "" {
 		return "", 0, time.Time{}, false
 	}
 	t, ok := s.todoNow(g.Todo)
@@ -1075,7 +1076,7 @@ func (s *Service) evaluateTaskDriftCheck(ctx context.Context, budget *driftDiges
 	if !exists || cur.DoneAt != nil || cur.Cancelled() || cur.Supervision == nil ||
 		cur.Supervision.Round != startRound || !todoReopenedAt(cur).Equal(startReopened) ||
 		!driftCheckStateEligible(cur.Supervision.State) || !driftCheckStateEligible(cur.Supervision.state(cur)) ||
-		!s.modelLedOrchestration(ctx) || s.driftCheckPolicyBlocked(ctx, to, cur, e, g, "") {
+		!s.autonomousOrchestration(ctx) || s.driftCheckPolicyBlocked(ctx, to, cur, e, g, "") {
 		return "", 0, time.Time{}, true
 	}
 	if !s.driftChecks.finishSlotSuccess(t.ID, token, fp, now, verdict.Action()) {
@@ -1089,7 +1090,7 @@ func (s *Service) evaluateTaskDriftCheck(ctx context.Context, budget *driftDiges
 // It never emits user cards or pushes, never blocks delivery on error, and bounds both per-digest
 // check count and total time spent (shared across recipients when invoked from sendDigestLocked).
 func (s *Service) attachDriftChecks(ctx context.Context, here Settings, to string, entries []prompts.SuperviseEntry, kept []superviseSignal) {
-	if !s.modelLedOrchestration(ctx) || len(entries) == 0 || len(entries) != len(kept) {
+	if !s.autonomousOrchestration(ctx) || len(entries) == 0 || len(entries) != len(kept) {
 		return
 	}
 	if to == "" || (to != here.Main && to == here.BackgroundSupervisor) {
@@ -1113,7 +1114,7 @@ func (s *Service) attachDriftChecks(ctx context.Context, here Settings, to strin
 		if g.DriftCheck != "" {
 			evaluatedTodos[g.Todo] = true
 		}
-		if g.Kind == sigReview || g.Kind == sigIdle || g.Kind == sigUnjudged || g.Kind == sigInterrupted {
+		if g.Kind == supervisequeue.SigReview || g.Kind == sigIdle || g.Kind == supervisequeue.SigUnjudged || g.Kind == sigInterrupted {
 			hasStopSignal[g.Todo] = true
 		}
 	}

@@ -224,6 +224,7 @@ export interface SessionCapabilities {
   approve?: boolean;
   /** A queue edit is refused (queue_changed) when the queue is not its expected_queue, with nothing changed. */
   queue_expected?: boolean;
+  queue_revision?: string;
   /** This session can receive replies to its native async questions. */
   answer_questions?: boolean;
   /** Native async question capability hint; absent falls back to descriptor/legacy Codex predicate. */
@@ -325,7 +326,7 @@ export interface TriageSwitches {
   reply_reminder?: boolean;
   /** How long after the user saw it the reminder goes out, in minutes (the hub's default when absent). */
   reply_reminder_minutes?: number;
-  /** Continue after transient model errors (#3208): on when absent, and independent of `enabled`. */
+  /** Independent of `enabled`. New managers send false by default. Omission on older managers means true. */
   transient_retry?: boolean;
 }
 
@@ -1377,13 +1378,19 @@ export interface SenderOption {
 
 /** The outgoing message of one send/reply call, as the node's gate read it. Every field is optional. */
 export interface ApprovalMessagePreview {
+  channel?: string;
   target_name?: string;
   target_id?: string;
   target_kind?: "group" | "dm" | "topic" | "";
   mentions?: string[];
+  subject?: string;
+  attachments?: string[];
   body?: string;
   /** True only when `body` was cut at the transport cap. */
   truncated?: boolean;
+  truncation_reason?: string;
+  /** Original rune count when known; absent when extraction was incomplete. */
+  original_runes?: number;
 }
 
 /** Static display facts from the node's examination of the submitted command. */

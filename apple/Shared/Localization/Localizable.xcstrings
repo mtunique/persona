@@ -246638,6 +246638,52 @@
         }
       }
     },
+    "The earlier messages didn't load.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The earlier messages didn't load."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "これまでのメッセージを読み込めませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之前的消息没有加载出来。"
+          }
+        }
+      }
+    },
+    "The earlier messages didn't load. You can still send a message below.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The earlier messages didn't load. You can still send a message below."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "これまでのメッセージを読み込めませんでした。下の入力欄からそのままメッセージを送れます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之前的消息没有加载出来，你仍可以在下面继续发消息。"
+          }
+        }
+      }
+    },
     "The edited message couldn't be accepted. Check the text and try allowing again.": {
       "extractionState": "manual",
       "localizations": {
@@ -307414,6 +307460,75 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开 %@ 的 Agent"
+          }
+        }
+      }
+    },
+    "sidebar.taskTree.deferred": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld deferred"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留 %lld 件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项已暂缓"
+          }
+        }
+      }
+    },
+    "Deferred [Action Bar]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deferred"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂缓"
+          }
+        }
+      }
+    },
+    "Nothing deferred for the briefing [Action Bar]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing deferred for the briefing"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブリーフィングまで保留中の項目はありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无简报暂缓事项"
           }
         }
       }

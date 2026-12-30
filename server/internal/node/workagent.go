@@ -329,7 +329,7 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 	cmd := withHerdrAgent(typedHerdrAgent(launch, herdrName, shells...), rawCmd)
 	cmd = start.commandEnv(ctx, cmd, shells...)
 	cmd = n.workAgentStartCommand(ctx, launch, kind, command, cmd, shells...)
-	if cdFirst(ctx) {
+	if modelswitch.CdFirst(ctx) {
 		cmd = cdThen(cwd, cmd, shells...)
 	}
 	if mark := start.startingMark(pane); mark != nil {
@@ -434,7 +434,7 @@ func (n *Node) finishPiStart(ctx context.Context, launch host.Launcher, created 
 		if !live || owner.agent() != piAgent || owner.remoteAgent() || owner.isDaemon() {
 			return nil, nodekit.ErrVisitorMismatch
 		}
-		if err := n.claimVisitor(before, id, sessionState{}); err != nil {
+		if err := n.state.claimVisitor(id, before, "", "", "", "", time.Time{}); err != nil {
 			return nil, err
 		}
 	}
@@ -465,7 +465,7 @@ func (n *Node) noteWorkAgent(ctx context.Context, launch host.Launcher, pane, id
 		title = startTitle[0]
 	}
 	id = n.state.startWorkAgent(ctx, id, n.resolveAlias, startPlaceOf(ctx, launch, pane, id), launcher, cwd, model, effort, mode, title, sourceproxy.SafeIfSet(sourceproxy.SourceFrom(ctx)))
-	n.bindPane(pane, id)
+	n.bindPaneSeen(pane, id, time.Now)
 	n.namePersonaTab(ctx, pane, id) // the tab was marked before the session was known (personatab.go)
 	return panes.WriteCurrent(id, n.resolveAlias, func(id string) {
 		n.holdResume(ctx, launch, pane, id, agentLaunch{Agent: kind, Launcher: launcher, Model: model, Effort: effort, Mode: mode, ID: id})

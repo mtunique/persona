@@ -313,4 +313,185 @@ struct AppModelCellCacheTests {
         #expect(afterForget.childFold == 1)
         #expect(afterForget.interaction == 1)
     }
+
+    @Test func cellCacheEvictionOverLimitDoesNotWidenObservationToProtectedProperties() throws {
+        let (model, dir) = makeModel("eviction-observation-boundary")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        model.cellCacheLimit = 3
+        let ref = MachineRef(group: "", id: "mac")
+        var sessions: [Session] = []
+        for i in 0..<8 {
+            sessions.append(try decodeSession(group: "", sessionID: "s\(i)", spaceID: "sp\(i)", workflowCall: "c\(i)"))
+        }
+        model.applySessions([ref: sessions])
+
+        let mainAssistantJSON = """
+        {"machine_id":"mac","launcher":"claude","cwd":"/work","main":"s0","conversations":[],"leaders":[]}
+        """
+        let mainAssistant = try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(mainAssistantJSON.utf8))
+        model.assistantConfig = mainAssistant
+        model.openChat = sessions[1].key
+        model.visibleSession = sessions[2].key
+
+        // Verify all three mirrors are protected by protectedSessionKeys().
+        let protected = model.protectedSessionKeys()
+        #expect(protected.contains(sessions[0].key), "assistantMain must remain protected")
+        #expect(protected.contains(sessions[1].key), "openChat must remain protected")
+        #expect(protected.contains(sessions[2].key), "visibleSession must remain protected")
+
+        // Populate beyond cellCacheLimit inside withObservationTracking to force trim*CellsIfNeeded() -> protectedSessionKeys().
+        var widenedInvalidations = 0
+        withObservationTracking {
+            for (idx, s) in sessions.enumerated() {
+                _ = model.session(s.key)
+                _ = model.sessionWithLine(s.key)
+                _ = model.sides(of: s.key)
+                _ = model.workflow(s.key, call: "c\(idx)")
+                _ = model.siblings(of: s.key)
+                _ = model.childRows(s.key)
+                _ = model.interactions(for: s.key)
+                _ = model.delegated(for: s.key)
+                _ = model.liveRetry(s.key)
+                _ = model.liveCompaction(s.key)
+            }
+        } onChange: {
+            MainActor.assumeIsolated { widenedInvalidations += 1 }
+        }
+
+        // Mutating coarse properties read by protectedSessionKeys() must NOT invalidate the tracked body.
+        model.openChat = sessions[3].key
+        model.visibleSession = sessions[4].key
+        let updatedAssistantJSON = """
+        {"machine_id":"mac","launcher":"claude","cwd":"/work","main":"s5","conversations":[],"leaders":[]}
+        """
+        model.assistantConfig = try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(updatedAssistantJSON.utf8))
+        model.hubGroup = "secondary"
+
+        #expect(widenedInvalidations == 0, "cell eviction must not widen observation to openChat/visibleSession/assistantMain/hubGroup")
+        #expect(model.protectedSessionKeys().contains(sessions[3].key))
+        #expect(model.protectedSessionKeys().contains(sessions[4].key))
+        #expect(model.openChatNow == sessions[3].key)
+        #expect(model.visibleSessionNow == sessions[4].key)
+    }
+
+    #if os(iOS)
+    @Test func cellCacheEvictionProtectsPhoneSelectedAgentWithoutWideningObservation() throws {
+        let suite = "appmodel-cell-cache-phone-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: PhoneChatResume.setting)
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("appmodel-cell-cache-phone-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let registry = HubRegistry(hubs: [
+            PairedHub(id: "first", config: ServerConfig(url: URL(string: "https://a.invalid")!, token: "tok-a"))
+        ])
+        let model = AppModel(
+            stateFolder: dir,
+            readHubRegistry: { .registry(registry) },
+            hubSelectionDefaults: defaults,
+            homeDefaults: defaults
+        )
+        model.forgetRestoredForTests()
+        model.cellCacheLimit = 3
+
+        // Initial mirror consistency right after init with labs.phoneChats enabled in defaults.
+        #expect(model.phoneChats.enabledNow == model.phoneChats.enabled)
+        #expect(model.phoneChats.agents.selectedNow == nil)
+
+        // Ensure normal view observation on `usesPhoneChats` and `phoneChats.agents.selected` still fires.
+        var enabledObserved = 0
+        withObservationTracking {
+            _ = model.usesPhoneChats
+        } onChange: {
+            MainActor.assumeIsolated { enabledObserved += 1 }
+        }
+        model.phoneChats.setEnabled(false)
+        #expect(enabledObserved == 1)
+        #expect(!model.phoneChats.enabledNow && !model.usesPhoneChats)
+
+        model.phoneChats.setEnabled(true)
+        #expect(model.phoneChats.enabledNow && model.usesPhoneChats)
+
+        let ref = MachineRef(group: "", id: "mac")
+        var sessions: [Session] = []
+        for i in 0..<8 {
+            sessions.append(try decodeSession(group: "", sessionID: "p\(i)", spaceID: "sp\(i)", workflowCall: "pc\(i)"))
+        }
+        model.applySessions([ref: sessions])
+
+        let selectedA = sessions[0].key
+        let selectedB = sessions[1].key
+
+        var selectedObserved = 0
+        withObservationTracking {
+            _ = model.phoneChats.agents.selected
+        } onChange: {
+            MainActor.assumeIsolated { selectedObserved += 1 }
+        }
+        model.phoneChats.agents.open(selectedA, in: model)
+        #expect(selectedObserved == 1)
+        #expect(model.phoneChats.agents.selected == selectedA)
+        #expect(model.phoneChats.agents.selectedNow == selectedA)
+        #expect(model.protectedSessionKeys().contains(selectedA))
+
+        // Populate beyond cellCacheLimit inside withObservationTracking so eviction calls protectedSessionKeys(),
+        // verifying that selectedA is retained across trim and that neither enabled nor selected widens observation.
+        var widenedInvalidations = 0
+        withObservationTracking {
+            for (idx, s) in sessions.enumerated() {
+                _ = model.session(s.key)
+                _ = model.sessionWithLine(s.key)
+                _ = model.sides(of: s.key)
+                _ = model.workflow(s.key, call: "pc\(idx)")
+                _ = model.siblings(of: s.key)
+                _ = model.childRows(s.key)
+                _ = model.interactions(for: s.key)
+                _ = model.delegated(for: s.key)
+                _ = model.liveRetry(s.key)
+                _ = model.liveCompaction(s.key)
+            }
+        } onChange: {
+            MainActor.assumeIsolated { widenedInvalidations += 1 }
+        }
+
+        // Pruning inactive cells must keep selectedA alive while dropping unprotected sessions.
+        model.pruneInactiveCells()
+        #expect(model.cellCacheCountsForTests.session == 1)
+
+        // Switching selected Agent releases the old key and protects the new one without invalidating tracked cells.
+        model.phoneChats.agents.open(selectedB, in: model)
+        #expect(widenedInvalidations == 0)
+        #expect(!model.protectedSessionKeys().contains(selectedA))
+        #expect(model.protectedSessionKeys().contains(selectedB))
+        #expect(model.phoneChats.agents.selectedNow == selectedB)
+
+        // Pairing change / account swap clears selection and mirror without widening observation.
+        model.phoneChats.agents.pairingChanged(in: "", model: model)
+        #expect(widenedInvalidations == 0)
+        #expect(model.phoneChats.agents.selected == nil && model.phoneChats.agents.selectedNow == nil)
+        #expect(!model.protectedSessionKeys().contains(selectedB))
+
+        // Group removal / sign-out (`forgetGroups`) also releases selected key and mirror.
+        model.phoneChats.agents.open(selectedA, in: model)
+        #expect(model.protectedSessionKeys().contains(selectedA))
+        model.forgetGroups([""])
+        #expect(widenedInvalidations == 0)
+        #expect(model.phoneChats.agents.selected == nil && model.phoneChats.agents.selectedNow == nil)
+        #expect(!model.protectedSessionKeys().contains(selectedA))
+
+        // Re-select then disable the trial: mirror turns false, selection clears, old key is released, no widened tracking.
+        model.applySessions([ref: sessions])
+        model.phoneChats.agents.open(selectedA, in: model)
+        #expect(model.protectedSessionKeys().contains(selectedA))
+        model.phoneChats.setEnabled(false)
+        #expect(widenedInvalidations == 0)
+        #expect(!model.phoneChats.enabledNow)
+        #expect(model.phoneChats.agents.selected == nil && model.phoneChats.agents.selectedNow == nil)
+        #expect(!model.protectedSessionKeys().contains(selectedA))
+    }
+    #endif
 }
