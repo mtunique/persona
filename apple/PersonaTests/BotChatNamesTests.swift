@@ -136,7 +136,7 @@ import PersonaWire
         func everywhere(_ card: Interaction, _ row: Session?) throws -> [String] {
             let answered = InboxHistoryAnswer(interactionID: "i1", title: "t", isQuestion: true, outcome: .answered, sessionTitle: card.sessionTitle, bot: card.bot)
             return [try #require(card.botPlace(row)), card.placeLine(machine: "Studio"), card.placeLine(machine: "Studio", sessionTitleOverride: card.botChatName(row)),
-                    card.chatTitle(row), try #require(card.botLine(row)), try #require(answered.botPlace(row)), card.title]
+                    card.chatTitle(row), try #require(card.botLine(row)), card.watchPlace(row), try #require(answered.botPlace(row)), card.title]
         }
         for title in ["", " ", ".", "Persona", "Claude Code", "assistant", "claude code"] {
             let kept = try card("question", title: title, bot: side)
@@ -160,6 +160,9 @@ import PersonaWire
         let plain = try card("question", title: "Fix", bot: nil), row = try session(title: "Fix login", bot: nil)
         #expect(plain.chatTitle(row) == "Fix login" && plain.chatTitle(nil) == "Fix" && plain.placeLine(machine: "Studio") == "Fix · Studio")
         #expect(told.strippingBotTitle().sessionTitle == nil && told.strippingBotTitle().bot == told.bot && plain.strippingBotTitle() == plain)
+        var tasked = plain
+        tasked.taskTitle = "Release"
+        #expect(plain.watchPlace(row) == "Fix" && tasked.watchPlace(row) == "任务 · Release")
         #expect(plain.botLine(row) == nil && InboxHistoryAnswer(interactionID: "i1", title: "t", isQuestion: true, outcome: .answered, sessionTitle: "Fix").botPlace(row) == nil)
     }
 
