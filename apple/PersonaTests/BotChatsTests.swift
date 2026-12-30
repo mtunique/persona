@@ -759,6 +759,37 @@ import PersonaWire
         #expect(own.hub.sent("GET", "/api/v1/agents/sessions").compactMap { $0.query["since"] } == ["1", "1", "2"])
     }
 
+    /// A change that only takes a title back has changed the row before it is committed (#50861 lands a delta by the rows it
+    /// changed): it is still committed, its counts and checkpoint count, and one after it that says nothing touches no row.
+    @Test func aTakenBackTitleIsCommittedLikeAnyOtherChange() async throws {
+        let twin = "bot_orca-9:endpoint", own = TitleHub([Self.asks(["Paint"]), Self.asks(["Wood"], id: twin)])
+        try await own.load()
+        var told: [[String]] = [], published = 0
+        let list = try #require(own.list.page), tell = list.changed, publish = list.published
+        list.changed = { rows in
+            told.append(rows.flatMap { $0.bot?.waiting.compactMap(\.chatTitle) ?? [] })
+            tell?(rows)
+        }
+        list.published = {
+            published += 1
+            publish?()
+        }
+        own.revision = 2
+        own.changes = [[Self.asks([nil])]]
+        await list.synchronize()
+        #expect(told == [["Wood"]] && published == 1, "told once, without the title")
+        #expect(own.titles() == [nil] && own.titles(twin) == ["Wood"] && list.revision == "2" && list.counts?.state["needs_you"] == 2 && list.error == nil)
+        let stamp = list.rowsStamp
+        own.revision = 3
+        own.changes = [[]]
+        await list.synchronize()
+        #expect(list.rowsStamp == stamp && told.count == 1 && published == 2 && list.revision == "3")
+        own.revision = 4
+        own.changes = [[Self.asks(["Paint"])]]
+        await list.synchronize()
+        #expect(own.titles() == ["Paint"] && told.count == 2 && list.rowsStamp != stamp, "given back")
+    }
+
     /// Only an answer with this bot in it takes something back: none at all, one without a readable bot, and another
     /// computer's leave the row. A question it no longer lists is over, or listed under another id for having nothing left to
     /// say. Of a change in parts, what has come counts although a later part fails.
