@@ -669,6 +669,163 @@ import PersonaWire
         #expect(try says() == "在「另一个聊天」中提问" && says(twin) == "在「Paint」中提问", "a list read anew")
     }
 
+    /// The personal list's hub, made up: the rows of each answer, and what becomes of the counts read after them.
+    @MainActor private final class TitleHub {
+        let hub = FakeHub(), list = PersonalAgentListModel()
+        var first: [String], changes: [[String]] = [], rest: [String] = []
+        var remove: [String] = [], revision = 1, more = false
+        var counts: () async throws -> Void = {}, change: () throws -> Void = {}, later: () throws -> Void = {}
+
+        init(_ first: [String]) {
+            self.first = first
+            hub.onAsync("GET", "/api/v1/agents/sessions") { [weak self] request in
+                guard let self else { throw CancellationError() }
+                return try await answer(request)
+            }
+        }
+
+        private func answer(_ request: LocalRequest) async throws -> Data {
+            if request.query["counts"] != nil {
+                try await counts()
+                return Data(#"{"total":9,"machine":{},"project":{},"group":{},"state":{"needs_you":\#(revision)},"revision":"\#(revision)"}"#.utf8)
+            }
+            guard request.query["since"] != nil else {
+                guard request.query["cursor"] == nil else { try later(); return page(rest, revision: 1, more: false) }
+                return page(first, revision: revision, more: more)
+            }
+            try change()
+            let part = request.query["cursor"].flatMap(Int.init) ?? 0
+            if part > 0 { try later() }
+            return page(changes[part], revision: revision, more: part + 1 < changes.count, next: "\(part + 1)", remove: remove)
+        }
+
+        private func page(_ rows: [String], revision: Int, more: Bool, next: String = "next", remove: [String] = []) -> Data {
+            let gone = remove.map { "\"" + $0 + "\"" }.joined(separator: ",")
+            return Data(#"{"sessions":[\#(rows.joined(separator: ","))],"remove":[\#(gone)],"has_more":\#(more),"next_cursor":"\#(next)","revision":"\#(revision)","total":9}"#.utf8)
+        }
+
+        func load(_ query: SessionListQuery = SessionListQuery(provider: "bot"), as api: APIClient? = nil) async throws {
+            let prefs = PersonalAgentPrefsStore(defaults: try #require(UserDefaults(suiteName: "bot-titles-" + UUID().uuidString)))
+            await list.load(api ?? hub.client, query: query, prefs: prefs)
+        }
+
+        var rows: [PersonalAgentSession] { list.page?.rows ?? [] }
+        func titles(_ id: String = BotChatsTests.row) -> [String?] { rows.first { $0.id == id }?.bot?.waiting.map(\.chatTitle) ?? [] }
+    }
+
+    private static func asks(_ titles: [String?], machine: String = "m1", id: String = row, rank: Int64 = 100, unread: Int = 0, ask: String = "Go on?") -> String {
+        let waiting = titles.enumerated().map { n, title in #"{"id":"q\#(n)","sessionId":"side\#(n)","ask":"\#(ask)"\#(title.map { #","chatTitle":"\#($0)""# } ?? "")}"# }
+        return json(#"{"botId":"b-1","machineId":"\#(machine)","sessionId":"home1","status":"needs_you","needsYou":\#(titles.count),"waiting":[\#(waiting.joined(separator: ","))]}"#, id: id, rank: rank, unread: unread)
+    }
+
+    /// A change waits for its counts, and is dropped when they fail. A title it takes back does not wait (#50636): gone at
+    /// once, and still gone after the failure. Nothing else of the change shows before all of it has come.
+    @Test(arguments: [URLError(.timedOut), APIError(status: 502, message: "away")] as [any Error]) func aTitleTakenBackIsGoneThoughTheCountsFail(_ failure: any Error) async throws {
+        let twin = "bot_orca-9:endpoint", gone = "bot_orca-3:endpoint"
+        let own = TitleHub([Self.asks(["Paint", "Wood"]), Self.asks(["Paint"], machine: "m2", id: twin), Self.asks(["Stone"], id: gone, rank: 50)])
+        try await own.load()
+        let before = own.rows
+        #expect(own.titles() == ["Paint", "Wood"] && own.list.page?.counts?.state["needs_you"] == 1)
+        own.revision = 2
+        own.changes = [[Self.asks([nil, "Oak"], rank: 900, unread: 4, ask: "Changed?")]]
+        own.remove = [gone]
+        var asked = 0, during: [String?] = []
+        own.counts = { asked += 1; during = own.titles(); throw failure }
+        await own.list.page?.synchronize()
+        #expect(asked == 1 && during == [nil, "Wood"], "before the counts are asked for")
+        #expect(own.titles() == [nil, "Wood"] && own.titles(twin) == ["Paint"] && own.titles(gone) == ["Stone"])
+        var expected = before
+        expected[0] = before[0].withdrawingTitles(by: try JSON.decoder.decode(PersonalAgentSession.self, from: Data(own.changes[0][0].utf8)))
+        #expect(own.rows == expected && own.rows != before, "the order, the words, the unread and the other rows wait for the whole change")
+        #expect(own.list.page?.revision == "1" && own.list.page?.error != nil && own.list.page?.counts?.state["needs_you"] == 1 && own.list.page?.total == 9)
+        #expect(own.rows[0].chat(asking: try #require(own.rows[0].bot?.waiting.first), group: "") == SessionKey(machineID: "m1", sessionID: "side0"), "a tap opens the chat that asks")
+
+        // Asked for again from where it was, it comes whole, and with it a title that is given back.
+        own.counts = {}
+        await own.list.page?.synchronize()
+        #expect(own.titles() == [nil, "Oak"] && own.rows.map(\.id) == [Self.row, twin] && own.rows[0].unreadCount == 4 && own.list.page?.error == nil)
+        own.revision = 3
+        own.changes = [[Self.asks(["Paint", "Oak"])]]
+        own.remove = []
+        await own.list.page?.synchronize()
+        #expect(own.titles() == ["Paint", "Oak"] && own.list.page?.revision == "3")
+        #expect(own.hub.sent("GET", "/api/v1/agents/sessions").compactMap { $0.query["since"] } == ["1", "1", "2"])
+    }
+
+    /// Only an answer that lists the chat without a title takes the title back: none at all, or one that says nothing of the
+    /// question, leaves it. Of a change in parts, what has come counts although a later part fails.
+    @Test func onlyAnAnswerThatListsTheChatWithoutATitleTakesItBack() async throws {
+        let own = TitleHub([Self.asks(["Paint", "Wood"])])
+        try await own.load()
+        own.change = { throw URLError(.networkConnectionLost) }
+        await own.list.page?.synchronize()
+        #expect(own.titles() == ["Paint", "Wood"] && own.list.page?.error != nil, "nothing came")
+        own.change = {}
+        own.counts = { throw URLError(.timedOut) }
+        for (other, why) in [(Self.asks([]), "the questions are over"), (Self.json(#"{"botId":"b-1","machineId":"m1","status":"idle"}"#), "none listed"), (Self.json(nil), "no bot"),
+                             (Self.asks([nil, nil], id: "bot_orca-9:endpoint"), "another computer's"), (Self.asks(["Paint", "Oak"]), "named")] {
+            own.changes = [[other]]
+            await own.list.page?.synchronize()
+            #expect(own.titles() == ["Paint", "Wood"], "\(why)")
+        }
+        own.changes = [[Self.asks(["Paint", nil])], [Self.asks([nil, nil])]]
+        own.counts = {}
+        own.later = { throw URLError(.timedOut) }
+        await own.list.page?.synchronize()
+        #expect(own.titles() == ["Paint", nil] && own.list.page?.revision == "1", "the first part came")
+        // Asked anew under another id, the question is still of that chat.
+        own.changes = [[Self.json(#"{"botId":"b-1","machineId":"m1","status":"needs_you","waiting":[{"id":"again","sessionId":"side0","ask":"Now?"}]}"#)]]
+        own.counts = { throw URLError(.timedOut) }
+        await own.list.page?.synchronize()
+        #expect(own.titles() == [nil, nil])
+    }
+
+    /// The rest of an older list, a list read anew and cut short, and another account's list bring no title back,
+    /// and take none from one another.
+    @Test func aTitleTakenBackStaysGoneInOlderPagesAndIsItsAccountsOwn() async throws {
+        let late = "bot_orca-5:endpoint"
+        let own = TitleHub([Self.asks(["Paint"])])
+        own.more = true
+        own.rest = [Self.asks(["Paint", "Wood"], id: late, rank: 1)] // as it was when the list was first read
+        try await own.load()
+        own.revision = 2
+        own.changes = [[Self.asks([nil]), Self.asks([nil, "Wood"], id: late, rank: 1)]]
+        own.counts = { throw URLError(.timedOut) }
+        await own.list.page?.synchronize()
+        await own.list.page?.next()
+        #expect(own.titles() == [nil] && own.titles(late) == [nil, "Wood"] && own.rows.map(\.id) == [Self.row, late])
+
+        // The older list is gone (409), so it is read anew as deep as it was: its first page came, the next did not.
+        let anew = TitleHub([Self.asks(["Paint"])])
+        anew.more = true
+        try await anew.load()
+        anew.first = [Self.asks([nil])]
+        anew.revision = 2
+        var pages = 0
+        anew.later = { pages += 1; throw pages == 1 ? APIError(status: 409, message: "expired") : URLError(.timedOut) }
+        await anew.list.page?.next()
+        #expect(pages == 2 && anew.titles() == [nil] && anew.list.page?.revision == "1" && anew.list.page?.error != nil)
+
+        // Signed in to another account while the change of the first waits for its counts.
+        let first = TitleHub([Self.asks(["Paint"])])
+        try await first.load()
+        first.revision = 2
+        first.changes = [[Self.asks([nil])]]
+        var held: CheckedContinuation<Void, Never>?
+        first.counts = { await withCheckedContinuation { held = $0 } }
+        let old = Task { [page = first.list.page] in await page?.synchronize() }
+        try await wait { held != nil }
+        #expect(first.titles() == [nil], "while the counts are on their way")
+        var other = first.hub.client
+        other.config.token = "another"
+        first.counts = {}
+        first.revision = 1
+        try await first.load(as: other)
+        held?.resume()
+        await old.value
+        #expect(first.titles() == ["Paint"] && first.list.page?.revision == "1", "the same ids there: that account's own answer")
+    }
+
     /// Our own words for a chat without a title: a New Chat is one nobody has named, and only its own row tells.
     @Test func aQuestionWithoutATitleCallsItsChatWhatItIs() throws {
         func says(_ question: String, untitled: Bool? = nil, status: String = "idle") throws -> String {

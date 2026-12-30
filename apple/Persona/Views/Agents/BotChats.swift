@@ -38,7 +38,7 @@ nonisolated struct BotWaiting: Codable, Identifiable, Hashable, Sendable {
     let id: InteractionID
     /// The Persona session that asks. Nil: Persona cannot open that chat, and no other one is opened in its place.
     let sessionId: SessionID?
-    let chatTitle: String?
+    fileprivate(set) var chatTitle: String?
     let ask: String?
     let closed: Bool
     /// Only the Orca app takes the answer.
@@ -54,6 +54,23 @@ nonisolated struct BotWaiting: Codable, Identifiable, Hashable, Sendable {
         ask = c.text(.ask)
         closed = c.flag(.closed)
         terminalOnly = c.flag(.terminalOnly)
+    }
+}
+
+nonisolated extension PersonalAgentSession {
+    /// This row without the title of each chat that `newer`, the same row in a newer answer, lists without one (#50636).
+    /// A question `newer` does not list says nothing of its chat's title.
+    func withdrawingTitles(by newer: PersonalAgentSession) -> PersonalAgentSession {
+        guard let held = bot?.waiting, let listed = newer.bot?.waiting else { return self }
+        var row = self
+        row.bot?.waiting = held.map { question in
+            guard listed.contains(where: { $0.chatTitle == nil && ($0.id == question.id || $0.sessionId != nil && $0.sessionId == question.sessionId) })
+            else { return question }
+            var question = question
+            question.chatTitle = nil
+            return question
+        }
+        return row
     }
 }
 
