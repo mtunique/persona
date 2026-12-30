@@ -627,7 +627,9 @@ Who it serves: the same people, once a bot talks to them in more than one chat.
 - **A card that comes again**: the hub sends a waiting card again when what it is called changes. It is replaced where it stands (the
   same id and `created_at`), alerts nobody, and what is being written in it stays, also on a page that keeps no drafts. An open sheet
   and the kept list follow it, and a notification on the shade is drawn again silently (`Notifier.retitle`), also after a
-  reconnect that missed the change. One the user has dismissed stays gone.
+  reconnect that missed the change. One the user has dismissed stays gone. A request is drawn by the notification settings of the
+  hub group it is from, never by the selected group's (`NotificationPreferencesSource.knownPreferences`): where those are not at hand, its
+  old title goes at once and the lock screen shows no details until that group, asked then, allows them.
 - **A new main chat**: when the bot starts another main chat, the page of the old one stays where it is, with its draft, and a
   notice under the header says so with **Open new main chat** (`rememberChatBot`, `replacedHome`). Nothing is retargeted. The page
   remembers that it showed the main chat over a rotation and a restart. The hub then folds the old chat under the new one,
@@ -761,24 +763,6 @@ Verification: `SettingsSearchTest` pins alias matching and stable destinations; 
 order, assistant switching, real-page phone home/search/empty states in every style and light/dark; model tests check
 Advanced folding and owner-aware selection. Captures produced by these tests are **Native JVM Compose renders**,
 not emulator/handset screenshots, and do not prove system dialogs, background survival or live hub transport.
-
-### One read-only About Version generation experiment (#9694)
-
-The production About group remains the unchanged handwritten `AboutSettingsPage`, including native Version/Build
-reads and `BuildCommit.parse`, short-hash presentation and full-value copy. There is no setting, experiment switch,
-new style, app route, generator initialization or runtime. `android/refract/about/README.md` owns the bounded
-Android-only consumer experiment: one shared Swift Version row, an immutable typed model, direct mapping to the
-existing `JRow` and resources, a source-pinned CLI and a deterministic regenerate-and-diff command. Its generated
-Kotlin and its model adapter live only in `:feature:settings`'s test source set; ordinary debug/release source sets
-exclude them. `AboutVersionRefractTest` calls the generated row for comparison, never as the production fallback.
-Removing the experiment leaves the original screen and behavior intact.
-
-The comparison test requires pixel-identical native/generated rows in Glass, Brief and Board, light/dark,
-en/zh-Hans/ja and standard/2x text, plus a localized missing-version fallback. Existing `AboutBuildCommitTest` and
-`AboutBuildCommitShotsTest` retain native Commit coverage. These are **Native JVM Compose component captures**, not
-emulator/handset, accessibility-service, navigation or performance evidence. The pilot makes no three-platform
-readiness, performance-parity or complete-migration claim. The CLI's second-backend schema-validation output stays
-in temporary storage; no iOS/HarmonyOS destination is created.
 
 ### Large-window Settings presentation and hardware keys
 
@@ -1847,7 +1831,7 @@ graph: only `:app` may depend on a `:module:*` project, and in `:app` only `Modu
 are in `android/module-guard-baseline.txt`, which only shrinks: a new violation fails, and so does a line that no longer
 happens. It is empty: the Inbox's shared types moved into `:core:inbox` (#13847), so `:core:data` no longer depends
 on `:feature:inbox`. `scripts/ci/android.sh` runs the guard with the `build-checks` lane's tasks and its tests on their own, the `test-core-module` lane runs
-the `:module:*` tests, and the `core-only-hub` lane runs the app's unit tests and lint with an empty module list (`-Ppersona.modules=`) and the real-hub client check.
+the `:module:*` tests, the `core-alone` lane runs the app's unit tests and lint with an empty module list (`-Ppersona.modules=`), and the `hub-editions` lane runs the real-hub client check.
 
 **Adding a module:**
 
