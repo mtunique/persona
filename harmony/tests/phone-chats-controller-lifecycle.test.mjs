@@ -40,7 +40,7 @@ registerHooks({
 const { PhoneChatsController } = await import('../entry/src/main/ets/models/PhoneChatsController.ets');
 const { ResourceRow, Wire } = await import('../entry/src/main/ets/models/Wire.ets');
 const { encodePhoneChatSessionKey, phoneChatBarKey, phoneChatChoiceKey } = await import('../entry/src/main/ets/core/PhoneChats.ts');
-const { parseHiddenHubPages } = await import('../entry/src/main/ets/core/HubModules.ts');
+const { isHubPageHidden, parseHiddenHubPages } = await import('../entry/src/main/ets/core/HubModules.ts');
 const {
   arrangeHarmonyNavigationPages,
   readSidebarEnabled,
@@ -210,7 +210,8 @@ test('PhoneChatsController bar edits commit only on confirmBarEdit and isolate f
   assert.equal(freshCtrl.reconcileAfterDirectoryUpdate(modelReloaded), 'fallback_main');
 });
 
-test('PhoneChatsController.refreshBarCatalog ignores sidebar_enabled while honoring sidebar_omitted, Put Away, capabilities, pins, and sidebar v2 defaults', async () => {
+test('PhoneChatsController.refreshBarCatalog ignores sidebar_enabled while honoring sidebar_omitted, Put Away, real route gates, pins, and sidebar v2 defaults', async () => {
+  // Mirrors ClientModel.inboxPageVisible / todosPageVisible / knowledgePageVisible against real sidebarConfig.
   const makeNavModel = (navRecord, opts = {}) => {
     const sidebarConfig = JSON.stringify(navRecord);
     const supportsV2 = opts.supportsV2 ?? true;
@@ -218,9 +219,12 @@ test('PhoneChatsController.refreshBarCatalog ignores sidebar_enabled while honor
     return {
       ...base,
       sidebarConfig,
-      inboxPageVisible: () => opts.inboxVisible ?? true,
-      todosPageVisible: () => opts.todosVisible ?? true,
-      knowledgePageVisible: () => opts.knowledgeVisible ?? true,
+      inboxPageVisible: () => base.demo || !parseHiddenHubPages(sidebarConfig).has('inbox'),
+      todosPageVisible: () => {
+        const hidden = parseHiddenHubPages(sidebarConfig);
+        return base.demo || (!hidden.has('todos') && !hidden.has('todo'));
+      },
+      knowledgePageVisible: () => !isHubPageHidden('knowledge', sidebarConfig, base.demo),
       arrangedSidebarSpaces(available) {
         const cfg = Wire.parse(sidebarConfig);
         return arrangeHarmonyNavigationPages(
@@ -250,6 +254,7 @@ test('PhoneChatsController.refreshBarCatalog ignores sidebar_enabled while honor
   assert.deepEqual(ctrl.displayTabs.map((c) => c.id), ['assistant', 'more']);
 
   // 2. Partial sidebar_enabled does not hide unselected pages from More, while preserving saved pages.order and Put Away (pages.hidden).
+  //    Using real route gates: pages.hidden on inbox/todos/kb restricts access on Harmony, whereas routines/health move to Put Away.
   const partialModel = makeNavModel({
     pages: { order: ['kb', 'inbox', 'home'], shown: ['inbox'], hidden: ['routines', 'health'] },
     sidebar_enabled: ['inbox'],
@@ -265,7 +270,24 @@ test('PhoneChatsController.refreshBarCatalog ignores sidebar_enabled while honor
   );
   assert.deepEqual(ctrl.displayAway.map((c) => c.id), ['routines', 'health']);
 
-  // 3. Pinning shortcuts moves them onto the bar without duplicating them in More, and unpinning restores them to More.
+  // 3. Real route gate: pages.hidden on inbox/todos/kb marks them inaccessible, so More must not pretend they are reachable.
+  const hiddenAccessModel = makeNavModel({
+    pages: { order: ['home', 'inbox', 'todos', 'kb'], shown: [], hidden: ['inbox', 'todos', 'kb', 'routines'] },
+    sidebar_enabled: [],
+    sidebar_omitted: []
+  });
+  assert.equal(hiddenAccessModel.inboxPageVisible(), false);
+  assert.equal(hiddenAccessModel.todosPageVisible(), false);
+  assert.equal(hiddenAccessModel.knowledgePageVisible(), false);
+  ctrl.refreshBarCatalog(hiddenAccessModel, false, titles, counts, 'Chats', 'More', 0);
+  for (const blocked of ['inbox', 'todos', 'kb']) {
+    assert.equal(ctrl.displayMain.some((c) => c.id === blocked), false, `${blocked} must stay excluded when inaccessible`);
+    assert.equal(ctrl.displayAway.some((c) => c.id === blocked), false, `${blocked} must not leak into Put Away when inaccessible`);
+  }
+  assert.deepEqual(ctrl.displayAway.map((c) => c.id), ['routines']);
+
+  // 4. Pinning shortcuts moves them onto the bar without duplicating them in More, and unpinning restores them to More.
+  ctrl.refreshBarCatalog(partialModel, false, titles, counts, 'Chats', 'More', 0);
   ctrl.beginBarEdit();
   assert.equal(ctrl.chooseBarCard('agents'), 'added');
   assert.equal(ctrl.chooseBarCard('inbox'), 'added');
@@ -280,13 +302,13 @@ test('PhoneChatsController.refreshBarCatalog ignores sidebar_enabled while honor
   assert.deepEqual(ctrl.displayTabs.map((c) => c.id), ['assistant', 'agents', 'inbox', 'more']);
   assert.deepEqual(ctrl.displayAway.map((c) => c.id), ['routines', 'health']);
 
-  // 4. Explicit sidebar_omitted (including agents, aliases knowledge->kb / schedules->routines, and p:health/home)
-  //    and disabled capabilities (inbox/todos/knowledge off) are excluded from both More and the bar.
+  // 5. Explicit sidebar_omitted (including agents, aliases knowledge->kb / schedules->routines, and p:health/home)
+  //    excludes entries from both More and the bar even when sidebar_enabled lists them.
   const omittedModel = makeNavModel({
-    pages: { order: ['kb', 'inbox', 'home'], shown: [], hidden: ['routines'] },
+    pages: { order: ['kb', 'inbox', 'home'], shown: [], hidden: ['inbox', 'todos', 'routines'] },
     sidebar_enabled: ['home', 'inbox', 'kb', 'p:health/home'],
     sidebar_omitted: ['agents', 'knowledge', 'schedules', 'p:health/home']
-  }, { inboxVisible: false, todosVisible: false, knowledgeVisible: true });
+  });
   ctrl.refreshBarCatalog(omittedModel, false, titles, counts, 'Chats', 'More', 0);
   // recordings is inserted before kb in orderNavigationKeys (kb is omitted afterwards), leaving ['recordings', 'home', 'machines'].
   assert.deepEqual(ctrl.displayMain.map((c) => c.id), ['recordings', 'home', 'machines']);
@@ -294,32 +316,72 @@ test('PhoneChatsController.refreshBarCatalog ignores sidebar_enabled while honor
   assert.deepEqual(ctrl.displayTabs.map((c) => c.id), ['assistant', 'more']);
   assert.equal(ctrl.displayHasAgents, false);
 
-  // 5. Legacy health omission is overridden only by explicit p:health/home placement (shown or hidden), never by legacy health placement.
-  const legacyOmittedWithLegacyShown = makeNavModel({
-    pages: { order: [], shown: ['health'], hidden: [] },
-    sidebar_enabled: [],
+  // 6. Explicitly omitted native health stays omitted even when pages.shown mentions p:health/home; sidebar and More agree.
+  const explicitlyOmittedHealth = makeNavModel({
+    pages: { order: [], shown: ['p:health/home'], hidden: [] },
+    sidebar_enabled: ['p:health/home'],
     sidebar_omitted: ['health']
   });
-  ctrl.refreshBarCatalog(legacyOmittedWithLegacyShown, false, titles, counts, 'Chats', 'More', 0);
+  assert.deepEqual(explicitlyOmittedHealth.arrangedSidebarSpaces(['health']), []);
+  ctrl.refreshBarCatalog(explicitlyOmittedHealth, false, titles, counts, 'Chats', 'More', 0);
   assert.equal(ctrl.displayMain.some((c) => c.id === 'health'), false);
   assert.equal(ctrl.displayAway.some((c) => c.id === 'health'), false);
 
-  const legacyOmittedWithExtHidden = makeNavModel({
-    pages: { order: [], shown: [], hidden: ['p:health/home'] },
-    sidebar_enabled: [],
-    sidebar_omitted: ['health']
-  });
-  ctrl.refreshBarCatalog(legacyOmittedWithExtHidden, false, titles, counts, 'Chats', 'More', 0);
-  assert.equal(ctrl.displayMain.some((c) => c.id === 'health'), false);
-  assert.deepEqual(ctrl.displayAway.map((c) => c.id), ['health']);
-
-  // Saved Health pin under p:health/home resolves to the native health card without duplicating it in More.
+  // 7. Saved Health pin under legacy extension alias `p:health/home` supports full edit/confirm, quick unpin,
+  //    persistence, reload, unavailable-slot preservation, and stale-scope rejection.
   const healthPinLook = makeLook(true);
+  let barWrites = 0;
+  const origWrite = healthPinLook.writeDevicePreference.bind(healthPinLook);
+  healthPinLook.writeDevicePreference = async (k, v) => {
+    if (k.startsWith('phoneChats.bar.')) barWrites++;
+    return origWrite(k, v);
+  };
   const healthPinCtrl = new PhoneChatsController(healthPinLook);
   const healthScope = healthPinCtrl.scopeFor(emptyEnabledModel);
-  healthPinLook.prefs.set(phoneChatBarKey(healthScope), JSON.stringify(['p:health/home']));
+  const barKey = phoneChatBarKey(healthScope);
+  healthPinLook.prefs.set(barKey, JSON.stringify(['p:health/home', 'future-unavailable']));
   await healthPinCtrl.syncScope(emptyEnabledModel, false);
   healthPinCtrl.refreshBarCatalog(emptyEnabledModel, false, titles, counts, 'Chats', 'More', 0);
   assert.deepEqual(healthPinCtrl.displayTabs.map((c) => c.id), ['assistant', 'health', 'more']);
   assert.equal(healthPinCtrl.displayMain.some((c) => c.id === 'health'), false);
+
+  // Add inbox and confirm -> must succeed, write once, and keep the unavailable entry in place.
+  healthPinCtrl.beginBarEdit();
+  assert.equal(healthPinCtrl.chooseBarCard('inbox'), 'added');
+  assert.deepEqual(healthPinCtrl.displayTabs.map((c) => c.id), ['assistant', 'health', 'inbox', 'more']);
+  assert.equal(healthPinCtrl.confirmBarEdit(emptyEnabledModel, []), true);
+  assert.equal(barWrites, 1);
+  assert.deepEqual(healthPinCtrl.displayTabs.map((c) => c.id), ['assistant', 'health', 'inbox', 'more']);
+  assert.deepEqual(healthPinCtrl.barOrder, ['health', 'future-unavailable', 'inbox']);
+  assert.deepEqual(JSON.parse(healthPinLook.prefs.get(barKey)), ['health', 'future-unavailable', 'inbox']);
+
+  // Reload into a fresh controller from persisted storage -> restores the committed order.
+  const reloadedCtrl = new PhoneChatsController(healthPinLook);
+  await reloadedCtrl.syncScope(emptyEnabledModel, false);
+  reloadedCtrl.refreshBarCatalog(emptyEnabledModel, false, titles, counts, 'Chats', 'More', 0);
+  assert.deepEqual(reloadedCtrl.displayTabs.map((c) => c.id), ['assistant', 'health', 'inbox', 'more']);
+
+  // Quick unpin directly from a fresh controller holding raw `['p:health/home', 'future-unavailable']` must also succeed.
+  const quickUnpinLook = makeLook(true);
+  let quickWrites = 0;
+  const origQuickWrite = quickUnpinLook.writeDevicePreference.bind(quickUnpinLook);
+  quickUnpinLook.writeDevicePreference = async (k, v) => {
+    if (k.startsWith('phoneChats.bar.')) quickWrites++;
+    return origQuickWrite(k, v);
+  };
+  const quickCtrl = new PhoneChatsController(quickUnpinLook);
+  quickUnpinLook.prefs.set(barKey, JSON.stringify(['p:health/home', 'future-unavailable']));
+  await quickCtrl.syncScope(emptyEnabledModel, false);
+  quickCtrl.refreshBarCatalog(emptyEnabledModel, false, titles, counts, 'Chats', 'More', 0);
+  // Stale assistant scope must still be rejected.
+  const otherAssistantModel = makeNavModel({ sidebar_enabled: [], sidebar_omitted: [] }, { manager: 'second' });
+  assert.equal(quickCtrl.unpinOutsideEdit('health', otherAssistantModel, []), false);
+  assert.equal(quickWrites, 0);
+  // Real owner scope succeeds, preserves unavailable slot, and restores health to More.
+  assert.equal(quickCtrl.unpinOutsideEdit('health', emptyEnabledModel, []), true);
+  assert.equal(quickWrites, 1);
+  assert.deepEqual(quickCtrl.displayTabs.map((c) => c.id), ['assistant', 'more']);
+  assert.equal(quickCtrl.displayMain.some((c) => c.id === 'health'), true);
+  assert.deepEqual(quickCtrl.barOrder, ['future-unavailable']);
+  assert.deepEqual(JSON.parse(quickUnpinLook.prefs.get(barKey)), ['future-unavailable']);
 });

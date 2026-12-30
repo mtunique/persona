@@ -396,9 +396,17 @@ export class PhoneChatsController {
     return ok;
   }
 
+  private normalizeSavedBarOrder(raw: readonly string[], hasHealthCard: boolean): string[] {
+    if (!hasHealthCard) return raw.slice();
+    return raw.map((id: string): string => (id === HEALTH_EXTENSION_PAGE_KEY ? 'health' : id));
+  }
+
   confirmBarEdit(model: ClientModel, fallbackOrder: readonly string[]): boolean {
     const scope = this.scopeFor(model);
-    const liveSaved = this.resumeMachine.bar ?? fallbackOrder;
+    const liveSaved = this.normalizeSavedBarOrder(
+      this.resumeMachine.bar ?? fallbackOrder,
+      this.barEditor.initial.available.has('health')
+    );
     const ok = this.barEditor.confirm(scope, liveSaved, (nextOrder: string[], targetScope: PhoneChatScope): boolean => {
       return this.resumeMachine.saveBar(nextOrder, targetScope);
     });
@@ -408,7 +416,10 @@ export class PhoneChatsController {
 
   unpinOutsideEdit(cardId: string, model: ClientModel, fallbackOrder: readonly string[]): boolean {
     const scope = this.scopeFor(model);
-    const liveSaved = this.resumeMachine.bar ?? fallbackOrder;
+    const liveSaved = this.normalizeSavedBarOrder(
+      this.resumeMachine.bar ?? fallbackOrder,
+      this.barEditor.initial.available.has('health')
+    );
     const ok = this.barEditor.unpinOutsideEdit(cardId, scope, liveSaved, (nextOrder: string[], targetScope: PhoneChatScope): boolean => {
       return this.resumeMachine.saveBar(nextOrder, targetScope);
     });
@@ -548,11 +559,7 @@ export class PhoneChatsController {
     for (const kind of moreArranged.shownSpaces) pushSpace(kind, main, false);
     for (const kind of moreArranged.hiddenSpaces) pushSpace(kind, away, true);
     // Saved Health pins may use either legacy `health` or extension `p:health/home`; normalize to the card ID present.
-    const rawSaved = this.barOrder ?? [];
-    const savedOrder = rawSaved.map((id: string): string => {
-      if (id === HEALTH_EXTENSION_PAGE_KEY && seen.has('health')) return 'health';
-      return id;
-    });
+    const savedOrder = this.normalizeSavedBarOrder(this.barOrder ?? [], seen.has('health'));
     this.updateBarCatalog({
       scope: this.scopeFor(model),
       main,

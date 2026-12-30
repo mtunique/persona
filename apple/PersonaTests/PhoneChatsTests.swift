@@ -438,12 +438,15 @@ import Testing
     @Test func phoneBarCatalogFollowsModelWithEmptySidebarEnabledAndKeepsSidebarDefaultHidden() throws {
         try withPhone { model, _ in
             let nav = SidebarNavigationController.shared
+            nav.bind(hub: nil)
+            defer { nav.bind(hub: nil) }
             let bar = PhoneBarEditor()
             let scope = try #require(model.phoneChatScope)
             model.phoneChats.saveBar([], for: scope)
             bar.follow(model)
             defer { bar.stop() }
-            // With default empty sidebar_enabled, Chats-first More includes Overview and standard built-in pages, not just Agent.
+            // With an isolated empty sidebar_enabled/sidebar_omitted state, Chats-first More includes Overview
+            // and standard built-in pages, not just Agent.
             #expect(bar.main.contains { $0.id == "agents" })
             #expect(bar.main.contains { $0.id == "home" })
             #expect(bar.main.contains { $0.id == "inbox" })

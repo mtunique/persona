@@ -137,7 +137,8 @@ import { ShellOverlayHost } from '../components/ShellOverlayHost';
 import { ShellHoverDeck } from '../components/ShellHoverDeck';
 import { PostureScrollContinuity, type ContinuationTarget } from '../core/ContinuationState';
 import { compactHeaderUsesCanvas, computePhoneBottomBarRoomVp, hasAnyShellOverlayOpen, hasCompetingShellModalOverlay, isCompactPairingSheet, isPhoneHeaderVisible, isPhoneLargeTitle, isPhonePeerMode, isRailMode, planWidePairingReconciliation, resolveCompactPeerIndex, resolvePeerIndex, resolveSheetTitleKey, resolveSplitEmptyDetailState, shouldShowNarrowSidebarFullscreen, topScrimUsesCanvas, usesCustomSheetHeader, type ShellOverlayFlags, type SplitEmptyDetailState } from '../core/ShellRouteState';
-import { filterSidebarConversationRows } from '../core/SidebarNavigation';
+import { parseHiddenHubPages } from '../core/HubModules';
+import { arrangeHarmonyNavigationPages, filterSidebarConversationRows, readSidebarOmitted, readSidebarPages } from '../core/SidebarNavigation';
 import { isSidebarDerivedNavEnabled, parseSidebarDerivedNavEnabled, setSidebarDerivedNavEnabled, SIDEBAR_DERIVED_NAV_STORAGE_KEY, subscribeSidebarDerivedNav } from '../core/LabsSettings';
 import { QuickCommandEntry } from '../core/QuickCommandPalette';
 import { QuickCommandSheet } from '../components/QuickCommandSheet';
@@ -2081,6 +2082,15 @@ struct Index {
       wide: this.wide(), fontScale: this.environment.fontScale,
       compact: this.wide() ? Tokens.isCompactWidth(this.activeFoldLayout.masterWidth) : this.environment.isCompactSlab })
   }
+  private gateSpaces(available: string[]): string[] {
+    return available.filter((kind: string) => {
+      if (kind === 'inbox') return this.model.inboxPageVisible();
+      if (kind === 'todo') return this.model.todosPageVisible();
+      if (kind === 'knowledge') return this.model.knowledgePageVisible();
+      if (kind === 'applications') return this.applications.visible;
+      return true;
+    });
+  }
   private arrangedSpaces(context: 'drawer' | 'wide' | 'rail'): string[] {
     let available: string[];
     if (context === 'drawer') {
@@ -2092,14 +2102,22 @@ struct Index {
     } else {
       available = ['overview', 'inbox', 'todo', 'knowledge', 'health', 'resources', 'settings'];
     }
-    const gated = available.filter((kind: string) => {
-      if (kind === 'inbox') return this.model.inboxPageVisible();
-      if (kind === 'todo') return this.model.todosPageVisible();
-      if (kind === 'knowledge') return this.model.knowledgePageVisible();
-      if (kind === 'applications') return this.applications.visible;
-      return true;
-    });
-    return this.model.arrangedSidebarSpaces(gated);
+    return this.model.arrangedSidebarSpaces(this.gateSpaces(available));
+  }
+  private phoneMoreSpaces(): string[] {
+    const available = this.mergedPhone()
+      ? ['overview', 'agents', 'projects', 'recordings', 'inbox', 'todo', 'schedules', 'knowledge', 'health', 'resources', 'applications']
+      : ['overview', 'recordings', 'inbox', 'todo', 'schedules', 'knowledge', 'health', 'resources', 'applications'];
+    const config = Wire.parse(this.model.sidebarConfig);
+    const arranged = arrangeHarmonyNavigationPages(
+      this.gateSpaces(available),
+      readSidebarPages(config['pages']),
+      parseHiddenHubPages(this.model.sidebarConfig),
+      readSidebarOmitted(config['sidebar_omitted']),
+      [],
+      false
+    );
+    return arranged.shownSpaces.concat(arranged.hiddenSpaces);
   }
 
   @Builder spacesContent() {
@@ -3827,7 +3845,7 @@ struct Index {
         this.phoneSearch()
       }.width('100%').height('100%').backgroundColor(Colors.grouped).zIndex(2).id('shell.chat_search')
       if (!this.wide() && (this.phoneMoreShown || this.phoneMoreDragFraction > 0)) {
-        PhoneMoreOverlay({ model: this.model, spaces: this.arrangedSpaces('drawer'), inboxCount: this.placeCount('inbox'), todoCount: this.placeCount('todo'), hubName: this.model.profile.name, interactive: this.phoneMoreShown && this.phoneMoreDragFraction === 0, onSelectSpace: (kind: string): void => { this.phoneMoreShown = false; this.phoneMoreDragFraction = 0; this.openSpace(kind); }, onClose: (): void => { this.phoneMoreShown = false; this.phoneMoreDragFraction = 0; } }).translate({ x: computeMoreOverlayTranslateX(this.phoneMoreDragFraction > 0 ? this.phoneMoreDragFraction : (this.phoneMoreShown ? 1 : 0), this.phone.phoneWidth) }).animation(this.phoneMoreDragFraction === 0 ? Motion.state(this.environment.reduceMotion) : undefined).zIndex(2)
+        PhoneMoreOverlay({ model: this.model, spaces: this.phoneMoreSpaces(), inboxCount: this.placeCount('inbox'), todoCount: this.placeCount('todo'), hubName: this.model.profile.name, interactive: this.phoneMoreShown && this.phoneMoreDragFraction === 0, onSelectSpace: (kind: string): void => { this.phoneMoreShown = false; this.phoneMoreDragFraction = 0; this.openSpace(kind); }, onClose: (): void => { this.phoneMoreShown = false; this.phoneMoreDragFraction = 0; } }).translate({ x: computeMoreOverlayTranslateX(this.phoneMoreDragFraction > 0 ? this.phoneMoreDragFraction : (this.phoneMoreShown ? 1 : 0), this.phone.phoneWidth) }).animation(this.phoneMoreDragFraction === 0 ? Motion.state(this.environment.reduceMotion) : undefined).zIndex(2)
       }
       Column().width(0).height(0)
         .bindSheet(this.chatSearchShown && !this.startSearchInAgents, this.allChatsSheet(), {
