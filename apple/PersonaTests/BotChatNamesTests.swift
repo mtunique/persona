@@ -68,6 +68,51 @@ import PersonaWire
         #expect(try JSON.decoder.decode(Interaction.self, from: JSON.encoder.encode(card("question", title: "Home", bot: unnamed))).bot?.untitled == true)
     }
 
+    /// While a question waits, its card says what its chat is called now (#50482). The same card comes again, live or in the
+    /// list read after a reconnect: it is renamed where it stands, and nothing else about it starts over.
+    @Test func aWaitingCardTakesItsChatsNewNameInPlace() throws {
+        func waiting(_ id: String, _ title: String, _ bot: String, at second: Int = 1) throws -> Interaction {
+            try JSON.decoder.decode(Interaction.self, from: Data(#"{"id":"\#(id)","machine_id":"studio","session_id":"s-\#(id)","session_title":"\#(title)","kind":"question","agent":"grok","questions":[{"question":"Go on?","header":"h","options":[],"multi_select":false}],"created_at":"2026-12-30T01:00:0\#(second).000000001Z","bot":\#(bot)}"#.utf8))
+        }
+        let unnamed = #"{"id":"b-1","name":"Helper","untitled":true}"#
+        let first = try waiting("q1", "Helper", home), other = try waiting("q2", "Notes", side, at: 2)
+        var elsewhere = first
+        elsewhere.group = "office"
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "bot-card-\(UUID().uuidString)"))
+        model.forgetRestoredForTests()
+        model.replaceInteractions("", [first, other])
+        model.replaceInteractions("office", [elsewhere])
+        let order = model.pendingInteractions.map(\.uid)
+        #expect(order.count == 3 && model.interactions(for: first.sessionKey) == [first])
+        let answer = Resolution(answers: ["Go on?": "Yes"])
+        #expect(model.interactionStore.answerAttempts.begin(first.uid, answer, occurrence: first.createdAtWire) != nil)
+
+        // Its Home Chat was replaced: the same card, live.
+        let replaced = try waiting("q1", "Grok Chat", unnamed)
+        #expect(!AppModel.announcesInteraction(replaced, replacing: model.interactions[first.uid]), "nothing new to tell")
+        model.receiveLiveInteraction(replaced)
+        #expect(model.interactions(for: first.sessionKey) == [replaced] && replaced.botPlace(nil) == nil, "Orca's word is no name")
+
+        // Its owner named it while the phone was away: only the list says so. A list asked for earlier takes nothing back.
+        let named = try waiting("q1", "Release notes", side)
+        model.replaceInteractions("", [named, other])
+        model.replaceInteractions("", [first, other], askedAt: .distantPast)
+        #expect(model.interactions(for: first.sessionKey) == [named] && named.botPlace(nil) == "在「Release notes」中提问")
+
+        #expect(model.pendingInteractions.map(\.uid) == order && model.interactions[other.uid] == other, "no second card, and none moves")
+        #expect(model.interactionStore.answerAttempts.progress(first.uid) == .sending, "the answer on its way is not sent again")
+        #expect(model.interactionStore.answerAttempts.begin(first.uid, answer, occurrence: named.createdAtWire) == nil)
+        #expect(model.interactions[elsewhere.uid] == elsewhere, "another computer's card of the same id is its own")
+
+        // Asked again later under the same id, it is a new question; answered, a late rename does not bring it back.
+        let again = try waiting("q1", "Release notes", side, at: 3)
+        #expect(AppModel.announcesInteraction(again, replacing: model.interactions[first.uid]))
+        model.receiveInteractionResolved(first.id, assistant: nil, group: "")
+        model.receiveLiveInteraction(replaced)
+        model.replaceInteractions("", [named, other])
+        #expect(model.interactions[first.uid] == nil && model.interactions[elsewhere.uid] == elsewhere)
+    }
+
     // MARK: The chat asked for is the one that opens
 
     @Test func aChatAskedForByNameBringsItsPageBack() {

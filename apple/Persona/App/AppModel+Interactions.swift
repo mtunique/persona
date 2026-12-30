@@ -197,6 +197,9 @@ extension AppModel {
                                 updated.answerIn = ix.answerIn
                                 updated.questionSourceUnavailable = ix.questionSourceUnavailable
                                 updated.requiresReview = ix.requiresReview
+                                // A waiting card follows its chat's name (#50482): the same card, not a new one.
+                                updated.sessionTitle = ix.sessionTitle
+                                updated.bot = ix.bot
                                 if let card = ix.card { updated.card = card }
                                 interactionStore.interactionSourceObservedAt[ix.uid] = sourceObservedAt
                             }
