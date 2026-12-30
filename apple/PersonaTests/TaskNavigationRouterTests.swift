@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Persona
+import PersonaWire
 
 /// Unit tests for `TaskNavigationRouter` and its thin forwarding bridge on `TasksStore`.
 @MainActor

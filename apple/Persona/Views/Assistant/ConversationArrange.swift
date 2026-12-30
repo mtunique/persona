@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 import SwiftUI
 
 /// The hub took a conversation order without keeping it (#23285): a hub from before `conversation_order` answers a
