@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codexq/codexqtest"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
-	"github.com/nwverse/persona/server/internal/assistant/donealert"
+	"github.com/nwverse/persona/server/internal/assistant/donealert/donealerttest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -686,7 +686,7 @@ func (e *supervisedEnv) finishNow() {
 	gen := 0
 	waitFor(e.t, "the turn's end tracked", func() bool {
 		var ok bool
-		gen, ok = donealert.TurnGen(&e.s.fleet.done, "mac/"+supAgent)
+		gen, ok = donealerttest.HandoverGen(e.t, &e.s.fleet.done, "mac/"+supAgent)
 		return ok
 	})
 	e.s.notifyFinishedNow("mac", supAgent, gen, e.s.notifyTimings(), supervisionEnd{})
@@ -1033,8 +1033,8 @@ func (s *logicalRouteMemStore) LogicalConversations(ctx context.Context) ([]db.L
 	return s.logical.LogicalConversations(ctx)
 }
 
-func (s *logicalRouteMemStore) AdoptConversationAliases(ctx context.Context, m, id, seg, eng, hist string, aliases []string) error {
-	return s.logical.AdoptConversationAliases(ctx, m, id, seg, eng, hist, aliases)
+func (s *logicalRouteMemStore) AdoptConversationAliases(ctx context.Context, m, id, seg, eng, launcher, hist string, aliases []string) error {
+	return s.logical.AdoptConversationAliases(ctx, m, id, seg, eng, launcher, hist, aliases)
 }
 
 func (s *logicalRouteMemStore) AcquireConversationLease(ctx context.Context, req db.ConversationLeaseRequest) (*db.ConversationLease, *db.LogicalConversation, error) {
@@ -1272,7 +1272,7 @@ func (st *logicalSpaceMemStore) LogicalConversation(_ context.Context, machine, 
 	return nil, nil
 }
 
-func (st *logicalSpaceMemStore) AdoptConversationAliases(context.Context, string, string, string, string, string, []string) error {
+func (st *logicalSpaceMemStore) AdoptConversationAliases(context.Context, string, string, string, string, string, string, []string) error {
 	return nil
 }
 

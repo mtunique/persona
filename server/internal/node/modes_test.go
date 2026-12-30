@@ -290,7 +290,7 @@ func TestAssistantAppModeWinsOverTranscript(t *testing.T) {
 		t.Fatalf("transcript won over the app: %s %s", mode, effort)
 	}
 	// Setting the same again writes nothing.
-	n.persistModes(id, "acceptEdits", "")
+	n.writeModes(id, "", "acceptEdits", "", false, false)
 	if len(saved) != before+1 {
 		t.Fatalf("rewrote an unchanged mode: %d writes", len(saved)-before)
 	}
@@ -414,7 +414,7 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 		}},
 		{name: "active recovery", set: func(n *Node, p *nodeassistant.Process) func() {
 			n.mu.Lock()
-			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {proc: p}})
+			n.retried(p)
 			n.mu.Unlock()
 			return func() {}
 		}},

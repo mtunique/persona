@@ -2,6 +2,7 @@ import { conversationDeleted, onConversationDeleted } from "../../lib/conversati
 // A session's items: the newest page over HTTP, then live over the WebSocket (docs/protocol/protocol.md "Continuity of items").
 import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
+import type { EphemeralChat } from "../../lib/ephemeral-chat";
 import { api, ApiError, credentialOwner, errorText, HubTimeoutError, isAbort, isNetworkFailure, READ_TIMEOUT_MS, sessionHistoryNotFound, sessionPath } from "../../lib/api";
 import { itemsPageQuery, noteItemsRead, takeEarlyItems, type ItemsTimelineQuery } from "../../lib/early-reads";
 import { isProgramError } from "../../lib/network-failure";
@@ -15,7 +16,7 @@ import { isEcho, type Sent } from "../../lib/echo";
 import { chosenManager } from "../../lib/manager-choice";
 import { discardFeedCache, discardMemoryPage, FEED_CACHE_MAX_SESSION_ITEMS, feedCacheAfterClear, feedCacheOutdated, feedCacheRunner, feedCacheScope, feedCacheStale, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache, type FeedCacheLive } from "../../lib/feed-cache";
 import type { CachedDeltaVerdict } from "../../lib/feed-cache-sync";
-import { mergeRoundLocks, type RoundLocks } from "../../lib/background-fold";
+import { mergeRoundClasses, mergeRoundLocks, type RoundClasses, type RoundLocks } from "../../lib/background-fold";
 import type { BranchSummary, Item, ItemsPage } from "../../lib/types";
 import { createTextThrottle, type TextThrottle } from "../../ui/stream/throttle";
 import { unlandedLive } from "../../lib/live-text";
@@ -268,6 +269,8 @@ export interface Transcript {
   reconcileEpoch?: number;
   /** Rounds the hub locked outside every background group, from the pages read so far. */
   roundLocks?: RoundLocks;
+  /** Authoritative movable timeline classes for rounds covered by `timeline_entries`. */
+  roundClasses?: RoundClasses;
   /** Monotonic counter bumped whenever a newest-page read without a fallback commits. */
   pageEpoch?: number;
   /** True when live pushes or after_seq pulls arrived/recovered after the last newest-page read without a fallback. */
@@ -399,8 +402,10 @@ const waitsForNewest = (page: FeedCache, live: FeedCacheLive) =>
  *  replaces its live words by their start. */
 const NO_TAIL_BRANCHES: BranchSummary[] = [];
 const NO_ROUND_LOCKS: RoundLocks = new Map();
+const NO_ROUND_CLASSES: RoundClasses = new Map();
 
 export function useTranscript(mid: string, sid: string, opts: {
+  ephemeral?: Pick<EphemeralChat, "draftKey" | "request">;
   starting?: boolean;
   updatedAt?: string;
   rev?: number;
@@ -427,10 +432,12 @@ export function useTranscript(mid: string, sid: string, opts: {
   /** How far down the row named after a message's block is (`followingWindowStart`). */
   viewsDown?: (block: string) => number | undefined;
 } = {}): Transcript {
+  const { ephemeral } = opts;
+  const request = ephemeral?.request ?? api;
   const foldBackground = Boolean(opts.foldBackground);
   const foldKey = transcriptFoldKey(foldBackground, opts.timeline);
   const [initialState] = useState(() => {
-    const raw = compatibleFoldCache(cachedPage(mid, sid, opts.cache), foldBackground, foldKey);
+    const raw = ephemeral ? null : compatibleFoldCache(cachedPage(mid, sid, opts.cache), foldBackground, foldKey);
     const live = liveSessionMeta(mid, sid, opts);
     const current = raw ? feedCacheAfterClear(raw, live.clearFloorSeq) : null;
     const page = current && !waitsForNewest(current, live) ? current : null;
@@ -474,6 +481,7 @@ export function useTranscript(mid: string, sid: string, opts: {
   const [reconcileEpoch, setReconcileEpoch] = useState(0);
   const [pageEpoch, setPageEpoch] = useState(0);
   const [roundLocks, setRoundLocks] = useState<RoundLocks>(NO_ROUND_LOCKS);
+  const [roundClasses, setRoundClasses] = useState<RoundClasses>(NO_ROUND_CLASSES);
   const [liveUpdatedAfterPage, setLiveUpdatedAfterPage] = useState(false);
   const [streaming, setStreaming] = useState("");
   const [streamingInput, setStreamingInput] = useState<string>();
@@ -494,14 +502,14 @@ export function useTranscript(mid: string, sid: string, opts: {
   const [notLive, setNotLive] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [tailBranches, setTailBranches] = useState<BranchSummary[]>(NO_TAIL_BRANCHES);
-  const cacheScope = opts.cache?.scope;
+  const cacheScope = ephemeral ? undefined : opts.cache?.scope;
   const cacheManager = opts.cache?.manager ?? "";
   const cacheMain = opts.cache?.main !== false;
   const cacheMainRef = useRef(cacheMain);
   cacheMainRef.current = cacheMain;
   const cacheMainPrev = useRef(cacheMain);
   const clearedWhileNonMain = useRef(false);
-  const memoryScope = cacheScope ? null : feedCacheScope();
+  const memoryScope = ephemeral || cacheScope ? null : feedCacheScope();
   const discardCached = () => {
     if (!cacheScope) discardMemoryPage(memoryScope, mid, sid);
     else if (cacheMainRef.current) discardFeedCache(cacheScope, mid, sid);
@@ -561,8 +569,8 @@ export function useTranscript(mid: string, sid: string, opts: {
   const liveMeta = () => liveSessionMeta(mid, sid, { rev: rev.current, updatedAt: updatedAt.current, clearFloorSeq: opts.clearFloorSeq });
   const pageQueryRef = useRef(itemsPageQuery(foldBackground, opts.timeline));
   pageQueryRef.current = itemsPageQuery(foldBackground, opts.timeline);
-  const skipCacheSaveRef = useRef(Boolean(opts.skipCacheSave));
-  skipCacheSaveRef.current = Boolean(opts.skipCacheSave);
+  const skipCacheSaveRef = useRef(Boolean(ephemeral || opts.skipCacheSave));
+  skipCacheSaveRef.current = Boolean(ephemeral || opts.skipCacheSave);
   const prevFoldBackground = useRef<{ key: string; on: boolean; foldKey: string } | null>(null);
   const reloadForFoldMode = useRef<() => void>(() => {});
   const backgroundFoldCacheRef = useRef(new Map<string, ExpandedBackgroundFold>());
@@ -709,7 +717,7 @@ export function useTranscript(mid: string, sid: string, opts: {
     setReplacing(false);
     const pageReadKey = sessionPath(mid, sid);
     // Concurrent readers of one session with different fold policies must not share each other's projected page.
-    const pageReadHubKey = `${pageReadKey}\0${foldKey}`;
+    const pageReadHubKey = `${pageReadKey}\0${foldKey}` + (ephemeral ? `\0${ephemeral.draftKey}` : "");
     const ctl = new AbortController();
     let activePageCtl: AbortController | undefined;
     let autoRetryCtl: AbortController | undefined;
@@ -805,7 +813,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       snapshot.current = null;
     };
     const kept = snapshot.current;
-    const rawCachedAny = cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
+    const rawCachedAny = ephemeral ? null : cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
       ? kept.page : cachedPage(mid, sid, opts.cache);
     const rawCached = compatibleFoldCache(rawCachedAny, foldBackgroundRef.current, foldKey);
     let cached = rawCached ? feedCacheAfterClear(rawCached, live.clearFloorSeq) : null;
@@ -858,6 +866,7 @@ export function useTranscript(mid: string, sid: string, opts: {
     setSavedCopyAt(undefined);
     setPageEpoch(0);
     setRoundLocks(NO_ROUND_LOCKS);
+    setRoundClasses(NO_ROUND_CLASSES);
     setReconcileEpoch(0);
     setLiveUpdatedAfterPage(false);
     setError("");
@@ -963,7 +972,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       if (outdated && known && !feedCacheOutdated(outdated, known)) showOutdated(true);
     };
     let prefixReplay: { through: number; nextFrom: number } | undefined;
-    type PendingFrame = { items: Item[]; from?: number; to?: number; first?: number; last?: number; more?: boolean; split?: boolean };
+    type PendingFrame = { history?: string; items: Item[]; from?: number; to?: number; first?: number; last?: number; more?: boolean; split?: boolean };
     /** The page is one frame of a split replay, and its last frame has not come in meanwhile. */
     const splitTail = (p: ItemsPage & { batch_more?: boolean }, pageTo: number, spans: Omit<PendingFrame, "items">[]) =>
       Boolean(p.batch_more) && !spans.some((s) => !s.split && (s.to ?? 0) > pageTo);
@@ -1006,12 +1015,15 @@ export function useTranscript(mid: string, sid: string, opts: {
         if (covered.current > 0) queueGapFill();
       }
     };
-    const clearPending = (nextHistory = "", throughTicket = Infinity) => {
+    const frameMatchesHistory = (frame: PendingFrame, targetHistory: string, dropUntagged: boolean) =>
+      frame.history ? frame.history === targetHistory : !dropUntagged;
+    const clearPending = (nextHistory = "", throughTicket = Infinity, keepHistory?: string, dropUntagged = false) => {
       replacementReplay = undefined;
-      pendingFrames = pendingFrames.filter(frame => frame.ticket > throughTicket);
+      pendingFrames = pendingFrames.filter((frame) =>
+        frame.ticket > throughTicket && (!keepHistory || frameMatchesHistory(frame, keepHistory, dropUntagged)));
       pendingItemCount = pendingFrames.reduce((count, frame) => count + frame.items.length, 0);
       pendingBytes = pendingFrames.reduce((count, frame) => count + frame.bytes, 0);
-      pendingHistory = nextHistory;
+      pendingHistory = nextHistory || (pendingFrames.findLast(frame => frame.history)?.history ?? "");
       pendingDelta = undefined;
       pendingEnd = false;
     };
@@ -1089,7 +1101,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         }
       }, FEED_CACHE_SAVE_MS);
     };
-    const recordPending = (e: Pick<ItemsEvent, "items" | "from_seq" | "to_seq" | "more_after" | "batch_more">) => {
+    const recordPending = (e: Pick<ItemsEvent, "history" | "items" | "from_seq" | "to_seq" | "more_after" | "batch_more">) => {
       const ticket = pageHub.latestTicket;
       if (!pageHub.reading.size || ticket <= Math.max(pageHub.committed, pageHub.invalidThrough)) return;
       const b = e.items ?? [];
@@ -1109,7 +1121,7 @@ export function useTranscript(mid: string, sid: string, opts: {
           if (first === undefined || item.seq < first) first = item.seq;
           if (last === undefined || item.seq > last) last = item.seq;
         }
-        pendingFrames.push({ ticket, bytes, items: b, from: e.from_seq, to: e.to_seq, first, last, more: e.more_after, split: e.batch_more });
+        pendingFrames.push({ ticket, bytes, history: e.history || undefined, items: b, from: e.from_seq, to: e.to_seq, first, last, more: e.more_after, split: e.batch_more });
         pendingItemCount += b.length;
         pendingBytes += bytes;
       }
@@ -1440,7 +1452,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       for (let n = 0; n < 8 && !dead && !sig.aborted; n++) {
         // Freshness-sensitive gap/catch-up read: bypass in-flight GET dedupe so post-event pulls never join an older
         // after_seq GET started before the gap; concurrent views of the same session are serialized by gatedPull.
-        const p = await api<ItemsPage>(`${pageReadKey}/items?after_seq=${covered.current}&lazy_images=1`, { signal: sig, dedupe: false });
+        const p = await request<ItemsPage>(`${pageReadKey}/items?after_seq=${covered.current}&lazy_images=1`, { signal: sig, dedupe: false });
         if (dead || version !== pageRequest || sig.aborted) return fresh;
         const isFallback = Boolean(p.fallback);
         if (p.history && history.current && p.history !== history.current) {
@@ -1947,14 +1959,16 @@ export function useTranscript(mid: string, sid: string, opts: {
         (p.history && pendingHistory && p.history !== pendingHistory) ||
         (!replacing.current && batch.length > 0 && batch[batch.length - 1].seq < itemsRef.current[0].seq)
       )) {
-        setReplacing(false);
+        const pruneTarget = replacing.current ? pendingHistory : "";
+        if (pruneTarget || !replacing.current) setReplacing(false);
         if (!latest.length) saveShown();
-        clearPending("", ticket);
+        clearPending("", ticket, pruneTarget || undefined, Boolean(pruneTarget));
         historyMissing.current = false;
         markPartial(true);
         return;
       }
       setRoundLocks((have) => mergeRoundLocks(changed || clearChanged ? NO_ROUND_LOCKS : have, p.timeline_entries));
+      setRoundClasses((have) => mergeRoundClasses(changed || clearChanged ? NO_ROUND_CLASSES : have, p.timeline_entries));
       const hadAuthoritativeHistory = authoritative || everAuthoritative;
       const active = authoritative && !replacing.current && !changed && !clearChanged;
       const mends = mend(batch, isFallback);
@@ -1981,6 +1995,10 @@ export function useTranscript(mid: string, sid: string, opts: {
           const pageIds = new Set(batch.map(item => item.id));
           frames = frames.map(frame => frame.ticket >= ticket ? frame : { ...frame, items: frame.items.filter(item => !pageIds.has(item.id)) });
         } else frames = frames.filter(frame => frame.ticket >= ticket);
+      }
+      const dropUntagged = Boolean(p.history && (replacing.current || changed || (pendingHistory !== "" && pendingHistory !== p.history)));
+      if (p.history) {
+        frames = frames.filter((frame) => frameMatchesHistory(frame, p.history!, dropUntagged));
       }
       if (keepPushes && frames.length) {
         if (nextHasMore && windowFirstSeq !== undefined) {
@@ -2118,7 +2136,7 @@ export function useTranscript(mid: string, sid: string, opts: {
           emptyConfirmKey = confirmKey;
           const hadDelta = pendingDelta;
           const hadEnd = pendingEnd;
-          clearPending("", ticket);
+          clearPending("", ticket, dropUntagged ? p.history : undefined, dropUntagged);
           setNotLive(true);
           setReplacing(false);
           if (!latest.length) saveShown();
@@ -2180,7 +2198,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         }
         const hadDelta = pendingDelta;
         const hadEnd = pendingEnd;
-        clearPending("", clearChanged ? undefined : ticket);
+        clearPending("", clearChanged ? undefined : ticket, dropUntagged ? p.history : undefined, dropUntagged);
         const startCovered = replace ? pageTo : Math.max(covered.current, pageTo);
         const { nextCovered, pendingGap } = isFallback
           ? { nextCovered: startCovered, pendingGap: false }
@@ -2322,9 +2340,9 @@ export function useTranscript(mid: string, sid: string, opts: {
           // Initial cold-mount reads coalesce via callSharedGet (which isolates each waiter's AbortSignal).
           // Freshness-sensitive reloads, retries, catch-up reads, and post-reconcile fallbacks keep dedupe: false
           // so they never join an older in-flight GET started before a mutation, rewrite, or reconnect.
-          return api<ItemsPage>(`${pageReadKey}/items?${pageQuery}`, { signal: pageCtl.signal, dedupe: isFirstPageRead && !options && !reconciling, timeout });
+          return request<ItemsPage>(`${pageReadKey}/items?${pageQuery}`, { signal: pageCtl.signal, dedupe: isFirstPageRead && !options && !reconciling, timeout });
         };
-        const early = isFirstPageRead && !options?.autoRetry
+        const early = !ephemeral && isFirstPageRead && !options?.autoRetry
           ? preload() : undefined;
         if (isFirstPageRead) noteItemsRead(pageReadKey);
         let usedEarly = Boolean(early);
@@ -2335,7 +2353,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         }) : cachedCursor ? (reconciling = true, (() => {
           sent = revs.sending();
           asked = updatedAt.current;
-          return api<ItemsPage>(`${pageReadKey}/items?after_seq=${cachedCursor.covered}&lazy_images=1`, { signal: pageCtl.signal });
+          return request<ItemsPage>(`${pageReadKey}/items?after_seq=${cachedCursor.covered}&lazy_images=1`, { signal: pageCtl.signal });
         })()) : read();
         const requested = onNewestItemsRequested;
         onNewestItemsRequested = undefined;
@@ -2535,7 +2553,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       gapTimer.current = undefined;
       void readPage(false);
     };
-    const idbScope = cacheScope ?? memoryScope;
+    const idbScope = ephemeral ? null : cacheScope ?? memoryScope;
     const savedPage = () => feedCacheRunner.run!(5, idbScope, mid, sid, cacheManager ?? "", foldKey, foldBackground) as Promise<FeedCache | null>;
     function savedForPolicy(page: FeedCache | null, floor?: number) {
       const afterClear = page ? feedCacheAfterClear(page, floor) : null;
@@ -2758,7 +2776,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         const recoverSequence = !crossingClear && !expandedClear.current && trimmedSequence.current === before;
         const include = crossingClear || expandedClear.current ? "include_before_clear=1&" : "";
         const pageQuery = pageQueryRef.current;
-        const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${pageQuery}&${include}before_seq=${recoverSequence ? before + 1 : before}`, { signal });
+        const p = await request<ItemsPage>(`${sessionPath(mid, sid)}/items?${pageQuery}&${include}before_seq=${recoverSequence ? before + 1 : before}`, { signal });
         if (!current()) return;
         if (p.history && history.current && p.history !== history.current) {
           if (p.fallback) {
@@ -2772,6 +2790,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         }
         const older = p.items ?? [];
         setRoundLocks((have) => mergeRoundLocks(have, p.timeline_entries));
+        setRoundClasses((have) => mergeRoundClasses(have, p.timeline_entries));
         if (include) {
           const next = p.from_seq !== undefined ? p.from_seq + 1 : older[0]?.seq;
           if (p.has_more && (next === undefined || next >= before)) throw new Error("Transcript page did not move back");
@@ -2833,7 +2852,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       try {
         for (let n = 0; n < 20; n++) {
           const include = clearFloor.current !== undefined && fold.seq <= clearFloor.current ? "&include_before_clear=1" : "";
-          const read = api<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${fold.fold.through_seq}&lazy_images=1${include}`, { signal: controller.signal });
+          const read = request<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${fold.fold.through_seq}&lazy_images=1${include}`, { signal: controller.signal });
           foldReads.current.add(read);
           const p = await read.finally(() => foldReads.current.delete(read));
           if (gen !== generation.current) return false;
@@ -2944,7 +2963,7 @@ export function useTranscript(mid: string, sid: string, opts: {
   useEffect(() => recheckOutdated.current(), [mid, sid, opts.updatedAt]);
 
   const cacheRefreshing = hydratedRaw.current !== null && feedCacheStale(hydratedRaw.current, liveMeta());
-  return { items, history: history.current, clearFloorSeq: clearFloor.current, beforeClear, applyClear, replaceEpoch, reconcileEpoch, carried: carried.current, roundLocks, pageEpoch, liveUpdatedAfterPage, replacing: isReplacing, loading, firstRead, onFirstVisibleItems, partial, error, pageError, pageErrorKind, anchored, retrying, autoRetryPending, hasMore, loadingEarlier, earlierPage,
+  return { items, history: history.current, clearFloorSeq: clearFloor.current, beforeClear, applyClear, replaceEpoch, reconcileEpoch, carried: carried.current, roundLocks, roundClasses, pageEpoch, liveUpdatedAfterPage, replacing: isReplacing, loading, firstRead, onFirstVisibleItems, partial, error, pageError, pageErrorKind, anchored, retrying, autoRetryPending, hasMore, loadingEarlier, earlierPage,
     loadEarlier, expandFold, expandBackgroundFold, expandBackgroundInnerFold, backgroundFoldCache, streaming, streamingInput, retiredPreviews, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, cacheRefreshing, savedCopyAt,
     reload: () => { void reread.current(false); }, refresh: () => reread.current(true), catchUp: catchUp.current };
 }

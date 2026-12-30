@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/limitwait"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"strings"
 	"time"
 
@@ -207,7 +210,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	s.work.init()
 	prev := s.work.entries[k]
 	proceed, generation, last, had, recRow := agentdelivery.BeginTriageTurnLocked(
-		k, c, quotaWait, turnErrorTransient(c), invalidArgumentGoesOn, prev != nil && workRetiredForTurn(prev.Work, c.UpdatedAt),
+		k, c, quotaWait, models.TurnErrorTransient(c), invalidArgumentGoesOn, prev != nil && workRetiredForTurn(prev.Work, c.UpdatedAt),
 		s.work.entries, s.work.triaging, s.work.generation, retiredRetry, func() {
 			tried := triedTurn{turn: c.UpdatedAt, at: time.Now()}
 			if was, ok := s.work.tried[k]; ok && sameTurn(c, was.turn) {
@@ -261,7 +264,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 		}
 		revisitSettle = true
 	}
-	if s.supervisedWorkerLauncherFailure(ctx, c) && !turnErrorTransient(c) {
+	if s.supervisedWorkerLauncherFailure(ctx, c) && !models.TurnErrorTransient(c) {
 		return // supervision owns launcher recovery; no model-error question is opened for the user
 	}
 	var same bool // the model says it still waits on the step the user approved
@@ -306,18 +309,23 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 			Wait: clip(oneLine(c.TurnError), 200)}
 	}
 	runtimeWork := false
-	if task.hasTaskRuntime() && (w == nil || backgroundRule(c) && task.WaitState != nil) {
+	if task.HasTaskRuntime() && (w == nil || backgroundRule(c) && task.WaitState != nil) {
 		w, by, runtimeWork = taskRuntimeWork(task, s.lang(ctx)), "rule", true
+		if rep, ok := s.currentTurnSupervisorWork(machine, c.SessionID); ok {
+			w = closeout.MergeSupervisorWork(w, &rep, i18n.T(s.lang(ctx), "assistant-agents_triage.done"))
+		}
 		personWait = w.Phase == proto.WorkBlocked
 	} else if w != nil && backgroundRule(c) {
-		// A closeout that names a person takes precedence over background work and /loop (#14899). Read it with
-		// triage enabled. triageTurnModel reuses the read so the task can settle on the reported wait.
-		_, reply := s.triageRead(ctx, machine, c)
-		if reply == "" {
-			reply = turnread.ReplyText(c.LastText, false) // as triageTurnModel reads it
-		}
-		if co, _, ok := closeout.Parse(reply); ok && closeoutWaitsOnPerson(co) {
+		if rep, ok := s.currentTurnSupervisorWork(machine, c.SessionID); ok && rep.Closeout != nil && closeoutWaitsOnPerson(*rep.Closeout) {
 			w, by, personWait = nil, "", true
+		} else {
+			_, reply, _ := s.triageRead(ctx, machine, c)
+			if reply == "" {
+				reply = turnread.ReplyText(c.LastText, false) // as triageTurnModel reads it
+			}
+			if co, _, ok := closeout.Parse(reply); ok && closeoutWaitsOnPerson(co) {
+				w, by, personWait = nil, "", true
+			}
 		}
 	}
 	if w == nil {
@@ -366,7 +374,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	case answersAsk && continues(e.Work):
 		// Cut off before it answered: the turn that goes on from here is the answer.
 		e.Work.CloseoutAsk, answersAsk = closeoutAskSent, false
-	case !answersAsk && !closed && !task.hasTaskRuntime():
+	case !answersAsk && !closed && !task.HasTaskRuntime():
 		s.planCloseoutAsk(ctx, machine, c, &e)
 	}
 	if runtimeWork && !closed && c.ReadOnlyReason == "" && s.triageSwitches(ctx).Wake && e.Wakes < maxWakes(s.triageCfg(ctx)) {
@@ -374,7 +382,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 		startRuntimeCIWatch(task, &e, now, now.Add(turnrecovery.WakeAfter(0, e.Wakes)).UTC())
 	}
 	if e.WakeAt != nil && e.Work.On == proto.WaitExternal && e.Work.ResetsAt.IsZero() {
-		if !task.hasTaskRuntime() && ciWaitIntent(&e.Work) {
+		if !task.HasTaskRuntime() && ciWaitIntent(&e.Work) {
 			ask, reply, _ := turnread.LastOf(ctx, s, machine, c.SessionID)
 			startCIWatch(c, &e, time.Now(), ask, reply)
 		}
@@ -415,10 +423,10 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 		s.putWork(ctx, e)
 		triaged = true
 	}
-	if personWait && backgroundRunning(c) {
+	if personWait && todoruntime.BackgroundRunning(c) {
 		// Its turn end was put off for the background work (taskAgentSettled): settle it now that its state says why
 		// it stopped, so its task gets its receipt, judgment and supervision signal.
-		s.tasks.turns.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.taskTurnSettled(ctx, machine, c.SessionID) })
+		s.tasks.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.taskTurnSettled(ctx, machine, c.SessionID) })
 	}
 	if e.Work.Phase == proto.WorkDone {
 		s.work.mu.Lock()
@@ -448,7 +456,7 @@ func clearUnsupportedUserWait(w *proto.WorkState, lang i18n.Lang) {
 
 func carryCounts(e *db.SessionWork, last db.SessionWork, c proto.Session) {
 	e.Retries, e.Wakes, e.RateLimitRetries, e.RateLimitLauncher = turnrecovery.CarryCounts(
-		e.Work, last.Work, c.TurnErrorAfterWork, upstreamInvalidArgument(c), runtimeStepDesync(c), transientRateLimited(c),
+		e.Work, last.Work, c.TurnErrorAfterWork, models.UpstreamInvalidArgument(c), models.RuntimeStepDesync(c), models.TransientRateLimited(c),
 		c.Launcher, last.RateLimitLauncher, last.Retries, last.Wakes, last.RateLimitRetries)
 }
 
@@ -472,14 +480,14 @@ func orEmpty(sep, s string) string {
 
 // triageRules settles what needs no model. skip: the agent waits for the user on its own card or dialog.
 func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.WorkState, by string, skip bool) {
-	reset, hasReset := usageLimitReset(c)
-	return turnrecovery.TriageRules(c, loc, l, time.Now(), sessionTurnErrorCode(c), turnErrorTransient(c),
-		transientRateLimited(c), capacityUnavailableTurn(c), runtimeStepDesync(c), upstreamInvalidArgument(c),
+	reset, hasReset := limitwait.UsageLimitReset(c)
+	return turnrecovery.TriageRules(c, loc, l, time.Now(), models.SessionTurnErrorCode(c), models.TurnErrorTransient(c),
+		models.TransientRateLimited(c), capacityUnavailableTurn(c), models.RuntimeStepDesync(c), models.UpstreamInvalidArgument(c),
 		reset, hasReset, answerLabel(l, answerSkip), answerLabel(l, answerHandled), answerLabel(l, answerRetry))
 }
 
 func limitWork(c proto.Session, now time.Time, loc *time.Location, l i18n.Lang) *proto.WorkState {
-	reset, hasReset := usageLimitReset(c)
+	reset, hasReset := limitwait.UsageLimitReset(c)
 	return turnrecovery.LimitWork(c, reset, hasReset, now, loc, l, answerLabel(l, answerRetry), answerLabel(l, answerSkip))
 }
 
@@ -558,7 +566,7 @@ func (s *Service) reportWorkTurn1FailoverFailure(ctx context.Context, todo Todo,
 	if plan != nil {
 		_ = s.patchPlanTask(ctx, plan.ID, idx, func(pTask *PlanTask) { pTask.Error = err.Error() })
 	}
-	_, _ = s.failTodoIf(ctx, todo.ID, msg, func(t Todo) bool { return !todoHasActiveAgent(t) })
+	_, _ = s.failTodoIf(ctx, todo.ID, msg, func(t Todo) bool { return !todobook.TodoHasActiveAgent(t) })
 	s.taskStartFailed(ctx, todo, targetMachine, nil, msg)
 }
 
@@ -566,7 +574,7 @@ func (s *Service) workTurn1TodoEligible(t Todo, machine, sid string) bool {
 	if t.Cancelled() || s.isLeaderSession(machine, sid) || hasOtherTaskAgent(t, machine, sid) || s.followUpsHeld(machine, sid) || s.parkedSession(machine, sid) {
 		return false
 	}
-	st := t.Supervision.state(t)
+	st := t.Supervision.StateOf(t)
 	return st != reviewTimedOut && st != reviewClosing
 }
 
@@ -705,7 +713,7 @@ func (s *Service) tryWorkTurn1Failover(ctx context.Context, machine string, c pr
 	}
 	var oldAgent TodoAgent
 	for _, a := range todo.Agents {
-		if a.active() && a.MachineID == machine && a.SessionID == c.SessionID {
+		if a.Active() && a.MachineID == machine && a.SessionID == c.SessionID {
 			oldAgent = a
 			break
 		}

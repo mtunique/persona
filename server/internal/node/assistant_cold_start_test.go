@@ -462,8 +462,8 @@ func TestAssistantControlPastDeadlineKeepsStage(t *testing.T) {
 		t.Fatalf("cancelled = %#v", err)
 	}
 	n := codexTestNode(t)
-	if _, err := n.spawnClaudeWith("conv-cancel", t.TempDir(), "claude", false, false, spawnRound{}, modelExecution{StartupContext: cancelled}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("spawnClaudeWith with canceled StartupContext = %v, want context.Canceled", err)
+	if _, err := n.spawnClaude("conv-cancel", t.TempDir(), "claude", false, false, modelExecution{StartupContext: cancelled}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a start with a canceled StartupContext = %v, want context.Canceled", err)
 	}
 }
 
@@ -471,7 +471,7 @@ func TestAssistantColdStartRoundFallbackKeepsRequestedSettings(t *testing.T) {
 	n, argv, _ := roundTestNode(t, roundStarted("2.1.322", 1), false)
 	shortControlWaits(t, n)
 	n.noteModes(roundConversation, "acceptEdits", "high")
-	n.persistModes(roundConversation, "acceptEdits", "high")
+	n.writeModes(roundConversation, "", "acceptEdits", "high", false, false)
 	dir := t.TempDir()
 	t.Setenv("CLI_FAKE_DIR", dir)
 	script := "printf '%s\\n' \"$@\" >> " + shellQuote(argv) + "\necho ---- >> " + shellQuote(argv) + "\n" + `case " $* " in
