@@ -37,9 +37,9 @@ nonisolated extension KeyedDecodingContainer {
 nonisolated struct BotWaiting: Codable, Identifiable, Hashable, Sendable {
     let id: InteractionID
     /// The Persona session that asks. Nil: Persona cannot open that chat, and no other one is opened in its place.
-    let sessionId: SessionID?
+    fileprivate(set) var sessionId: SessionID?
     fileprivate(set) var chatTitle: String?
-    let ask: String?
+    fileprivate(set) var ask: String?
     let closed: Bool
     /// Only the Orca app takes the answer.
     let terminalOnly: Bool
@@ -58,16 +58,22 @@ nonisolated struct BotWaiting: Codable, Identifiable, Hashable, Sendable {
 }
 
 nonisolated extension PersonalAgentSession {
-    /// This row without the title of each chat that `newer`, the same row in a newer answer, lists without one (#50636).
-    /// A question `newer` does not list says nothing of its chat's title.
-    func withdrawingTitles(by newer: PersonalAgentSession) -> PersonalAgentSession {
-        guard let held = bot?.waiting, let listed = newer.bot?.waiting else { return self }
+    /// This row without what `newer`, the same bot's row in a newer answer, no longer says. The hub can leave out the bot's
+    /// latest words, its question and its Home Chat, and of each question that waits all but its place (#50636, #50741); a
+    /// question can come under another id then, and one `newer` does not list is gone. Nothing is taken over from `newer`,
+    /// and an answer without a readable bot says nothing of one.
+    func withoutWhatIsGone(from newer: PersonalAgentSession) -> PersonalAgentSession {
+        guard let held = bot, let said = newer.bot else { return self }
         var row = self
-        row.bot?.waiting = held.map { question in
-            guard listed.contains(where: { $0.chatTitle == nil && ($0.id == question.id || $0.sessionId != nil && $0.sessionId == question.sessionId) })
-            else { return question }
+        if (newer.previewText ?? "").isEmpty { (row.previewText, row.previewIsMine) = (nil, nil) }
+        if (said.ask ?? "").isEmpty { row.bot?.ask = nil }
+        if (said.sessionId ?? "").isEmpty { row.bot?.sessionId = nil }
+        row.bot?.waiting = held.waiting.compactMap { question in
+            guard let now = said.waiting.first(where: { $0.id == question.id }) else { return nil }
             var question = question
-            question.chatTitle = nil
+            if now.sessionId == nil { question.sessionId = nil }
+            if now.chatTitle == nil { question.chatTitle = nil }
+            if now.ask == nil { question.ask = nil }
             return question
         }
         return row

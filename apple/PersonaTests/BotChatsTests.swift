@@ -734,8 +734,9 @@ import PersonaWire
         await own.list.page?.synchronize()
         #expect(asked == 1 && during == [nil, "Wood"], "before the counts are asked for")
         #expect(own.titles() == [nil, "Wood"] && own.titles(twin) == ["Paint"] && own.titles(gone) == ["Stone"])
+        #expect(own.rows[0].bot?.waiting.map(\.ask) == ["Go on?", "Go on?"] && own.rows[0].rankTimeMs == 100 && own.rows[0].unreadCount == 0)
         var expected = before
-        expected[0] = before[0].withdrawingTitles(by: try JSON.decoder.decode(PersonalAgentSession.self, from: Data(own.changes[0][0].utf8)))
+        expected[0] = before[0].withoutWhatIsGone(from: try JSON.decoder.decode(PersonalAgentSession.self, from: Data(own.changes[0][0].utf8)))
         #expect(own.rows == expected && own.rows != before, "the order, the words, the unread and the other rows wait for the whole change")
         #expect(own.list.page?.revision == "1" && own.list.page?.error != nil && own.list.page?.counts?.state["needs_you"] == 1 && own.list.page?.total == 9)
         #expect(own.rows[0].chat(asking: try #require(own.rows[0].bot?.waiting.first), group: "") == SessionKey(machineID: "m1", sessionID: "side0"), "a tap opens the chat that asks")
@@ -752,8 +753,9 @@ import PersonaWire
         #expect(own.hub.sent("GET", "/api/v1/agents/sessions").compactMap { $0.query["since"] } == ["1", "1", "2"])
     }
 
-    /// Only an answer that lists the chat without a title takes the title back: none at all, or one that says nothing of the
-    /// question, leaves it. Of a change in parts, what has come counts although a later part fails.
+    /// Only an answer with this bot in it takes something back: none at all, one without a readable bot, and another
+    /// computer's leave the row. A question it no longer lists is over, or listed under another id for having nothing left to
+    /// say. Of a change in parts, what has come counts although a later part fails.
     @Test func onlyAnAnswerThatListsTheChatWithoutATitleTakesItBack() async throws {
         let own = TitleHub([Self.asks(["Paint", "Wood"])])
         try await own.load()
@@ -762,8 +764,7 @@ import PersonaWire
         #expect(own.titles() == ["Paint", "Wood"] && own.list.page?.error != nil, "nothing came")
         own.change = {}
         own.counts = { throw URLError(.timedOut) }
-        for (other, why) in [(Self.asks([]), "the questions are over"), (Self.json(#"{"botId":"b-1","machineId":"m1","status":"idle"}"#), "none listed"), (Self.json(nil), "no bot"),
-                             (Self.asks([nil, nil], id: "bot_orca-9:endpoint"), "another computer's"), (Self.asks(["Paint", "Oak"]), "named")] {
+        for (other, why) in [(Self.json(nil), "no bot"), (Self.asks([nil, nil], id: "bot_orca-9:endpoint"), "another computer's"), (Self.asks(["Paint", "Oak"]), "named")] {
             own.changes = [[other]]
             await own.list.page?.synchronize()
             #expect(own.titles() == ["Paint", "Wood"], "\(why)")
@@ -773,11 +774,14 @@ import PersonaWire
         own.later = { throw URLError(.timedOut) }
         await own.list.page?.synchronize()
         #expect(own.titles() == ["Paint", nil] && own.list.page?.revision == "1", "the first part came")
-        // Asked anew under another id, the question is still of that chat.
-        own.changes = [[Self.json(#"{"botId":"b-1","machineId":"m1","status":"needs_you","waiting":[{"id":"again","sessionId":"side0","ask":"Now?"}]}"#)]]
-        own.counts = { throw URLError(.timedOut) }
-        await own.list.page?.synchronize()
-        #expect(own.titles() == [nil, nil])
+        for over in [Self.asks([]), Self.json(#"{"botId":"b-1","machineId":"m1","status":"idle"}"#), Self.json(#"{"botId":"b-1","machineId":"m1","status":"needs_you","waiting":[{"id":"again","sessionId":"side0","ask":"Now?"}]}"#)] {
+            let own = TitleHub([Self.asks(["Paint", "Wood"])])
+            try await own.load()
+            own.changes = [[over]]
+            own.counts = { throw URLError(.timedOut) }
+            await own.list.page?.synchronize()
+            #expect(own.titles().isEmpty && own.rows.map(\.id) == [Self.row], "nothing of theirs, and nothing new either")
+        }
     }
 
     /// The rest of an older list, a list read anew and cut short, and another account's list bring no title back,
@@ -824,6 +828,59 @@ import PersonaWire
         held?.resume()
         await old.value
         #expect(first.titles() == ["Paint"] && first.list.page?.revision == "1", "the same ids there: that account's own answer")
+    }
+
+    /// A bot whose folder is blocked stays listed, without what its chats say and which they are (#50741): its latest words, its
+    /// question, its Home Chat, and of what waits all but a place, some of it under another id. Nothing of it shows any more,
+    /// whichever way the row comes and whether or not the counts do. The bot, its state, its counts, its place and its pin stay.
+    @Test(arguments: ["change", "counts fail", "anew"]) func aBotSaysNothingTheServerLeavesOut(_ way: String) async throws {
+        func bot(_ said: String, preview: String = "") -> String {
+            Self.json(#"{"botId":"b-1","machineId":"m1","agent":"claude","status":"needs_you","needsYou":2,"openItems":3,"chatsAvailable":true\#(said)}"#)
+                .replacingOccurrences(of: #""unreadCount":0"#, with: #""unreadCount":0"# + preview)
+        }
+        let full = bot(#","sessionId":"home1","ask":"Roll back?","waiting":[{"id":"chat/side1","sessionId":"side1","chatTitle":"Paint","ask":"Roll back?"},{"id":"q2","sessionId":"home1","ask":"Ship it?"}]"#,
+                       preview: #","previewText":"Rolled out.","previewIsMine":true"#)
+        let kept = bot(#","waiting":[{"id":"withheld/1","terminalOnly":true},{"id":"q2","terminalOnly":true}]"#)
+        let twin = "bot_orca-9:endpoint", same = full.replacingOccurrences(of: Self.row, with: twin).replacingOccurrences(of: #""machineId":"m1""#, with: #""machineId":"m2""#)
+        let own = TitleHub([full, same])
+        try await own.load()
+        let before = own.rows
+        #expect(before[0].bot?.line(preview: before[0].previewText) == StateName.needsYou.text && LarkAgentFeed.preview(before[0]) != nil && before[0].botChat(group: "") != nil)
+
+        own.revision = 2
+        (own.first, own.changes) = ([kept, same], [[kept]])
+        if way == "counts fail" { own.counts = { throw URLError(.timedOut) } }
+        if way == "anew" { await own.list.page?.reload() } else { await own.list.page?.synchronize() }
+        let row = try #require(own.rows.first), said = try #require(row.bot)
+        let shown = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
+        for word in ["Rolled out", "Roll back", "Ship it", "Paint", "home1", "side1"] { #expect(!shown.contains(word), "\(word)") }
+        #expect(LarkAgentFeed.preview(row) == nil && said.line(preview: row.previewText) == StateName.needsYou.text)
+        #expect(row.botChat(group: "") == nil && row.answers(askedIn: SessionKey(machineID: "m1", sessionID: "side1"), status: .offline, group: "") == nil)
+        for question in said.waiting {
+            #expect(row.chat(asking: question, group: "") == nil && row.place(of: question, row: nil) == "另一个聊天 · 请在 Orca 中回答")
+        }
+        #expect(said.waiting.map(\.id.rawValue) == (way == "counts fail" ? ["q2"] : ["withheld/1", "q2"]))
+        #expect(said.waits && said.needsYou == 2 && said.chatsAvailable && row.title == "Helper" && row.rankTimeMs == 100 && row.botChatTarget(group: "") == before[0].botChatTarget(group: ""))
+        #expect(own.rows.map(\.id) == [Self.row, twin] && own.rows[1] == before[1], "another computer's bot of the same ids says what it did")
+        #expect(PersonalAgentArrange.waiting(own.rows, prefs: PersonalAgentPrefs()).map(\.id) == PersonalAgentArrange.waiting(before, prefs: PersonalAgentPrefs()).map(\.id))
+
+        // Shown again, it is all back.
+        own.counts = {}
+        own.revision = 3
+        own.changes = [[full]]
+        await own.list.page?.synchronize()
+        #expect(own.rows == before && own.list.page?.error == nil)
+    }
+
+    /// Its list of chats is empty then, with a new one still offered: what was listed before goes.
+    @Test func anEmptyListOfChatsReplacesTheOneBefore() async throws {
+        let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.on("GET", Self.path, json: Self.list)
+        await model.load(Self.target, account: "phone", api: hub.client)
+        #expect(model.sections?.home.isEmpty == false)
+        hub.on("GET", Self.path, json: #"{"machineId":"m1","botId":"b-1","canCreate":true,"chats":[]}"#)
+        await model.load(Self.target, account: "phone", api: hub.client)
+        #expect(model.isEmpty && model.canStart && model.failure == nil)
     }
 
     /// Our own words for a chat without a title: a New Chat is one nobody has named, and only its own row tells.

@@ -378,7 +378,7 @@ import PersonaWire
             counts: { try await api.sessionListCounts($0, personal: true) },
             waitForHints: hintWait)
         listPage.changed = { PersonalAgentIndex.update($0) }
-        listPage.withdraw = { $0.withdrawingTitles(by: $1) }
+        listPage.withdraw = { $0.withoutWhatIsGone(from: $1) }
         listPage.outside = { [weak self, weak listPage] rows in
             guard let self, let listPage, self.page === listPage else { return }
             self.pendingDeltaOutsideRows.append(contentsOf: rows)
