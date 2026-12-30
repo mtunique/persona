@@ -151,9 +151,10 @@ func TestRepeatRouteCountsInWeeklyViolationRouteAndMemberSummaryThenUndo(t *test
 	if !st.S.EntryCorrectionForDay(decided, day) || st.S.EntryCorrectionForDay(decided, "2026-12-27") {
 		t.Fatal("repeat must count only its own day")
 	}
-	if !weekly() || routeEvents() != 1 || corrRefs() == 0 {
-		t.Fatalf("after mark weekly=%v route=%d refs=%d", weekly(), routeEvents(), corrRefs())
+	if !weekly() || routeEvents() != 1 || corrRefs() != 0 {
+		t.Fatalf("after mark weekly=%v route=%d cold-refs=%d (hot leaf stays out of cold summary)", weekly(), routeEvents(), corrRefs())
 	}
+
 	reopened, err := store.Open(st.Dir)
 	if err != nil {
 		t.Fatal(err)
