@@ -201,6 +201,10 @@ private fun CoreTaskRowWire.waitingStateAdvanced(previous: Todo): Boolean {
     if (this.phase == CoreTaskPhase.PendingReview && previous.supervision?.state != "user_check") return true
 
     val needs = needs ?: return false
+    // A modern hub returning after an older-hub withdrawal (cached asks and view.since cleared) or a modern no-ask
+    // interruption must read one bounded detail even when the leading need carries no timestamp. The merged row then
+    // records needs, so the identical poll dedupes.
+    if (previous.needs == null && previous.ask == null && previous.view?.asks.isNullOrEmpty()) return true
     val since = needs.since?.let(::parseTime)
     if (since != null) {
         // Only confirmed timestamps count: a needs.since copied by a narrow poll before its detail read succeeded is
@@ -287,7 +291,9 @@ private fun OwnerAsk.isSupersededByNeeds(
  * [detailNeedsSince]. The detail's own ask ([activeAsk]) governs parent asks, retry asks survive only while the failed
  * start remains the leading need, step asks survive because `withSteps` may list them behind a newer parent or leading
  * step (they clear only when the detail leaves Needs you or has no leading need), and parent run asks drop only when a
- * lower tier leads or the detail's round superseded them.
+ * lower tier leads or the detail's round superseded them. When an older hub omits `needs` and never signalled
+ * `ask_pending` ([detailNeedsAuthoritative] false), the omission is unknown rather than a withdrawal: cached view-level
+ * asks stay until a detail or summary proves them gone.
  */
 private fun OwnerAsk.keptByDetailNeeds(
     detailPhase: CoreTaskPhase?,
@@ -295,8 +301,15 @@ private fun OwnerAsk.keptByDetailNeeds(
     detailNeedsSince: String?,
     previousNeedsKind: String?,
     activeAsk: TodoAsk?,
+    detailNeedsAuthoritative: Boolean,
 ): Boolean {
-    if (detailPhase != CoreTaskPhase.NeedsYou || detailNeedsKind == null) {
+    if (detailPhase != CoreTaskPhase.NeedsYou) {
+        return isSameDecisionRound(activeAsk)
+    }
+    if (detailNeedsKind == null) {
+        if (!detailNeedsAuthoritative) {
+            return isStepAsk() || isRetryAsk() || isParentRunAsk() || isSameDecisionRound(activeAsk)
+        }
         return isSameDecisionRound(activeAsk)
     }
     val newSince = parseTime(detailNeedsSince)
@@ -402,11 +415,22 @@ internal fun CoreTaskRowWire.mergeInto(
             val needsSince = needs?.since
             needsSince == null || base.ask?.askedAt?.let { sameIsoInstant(needsSince, it) } == true
         }
+    // An older hub omits both `needs` and `ask_pending`; on a row that never carried either (and still caches asks),
+    // absence is unknown rather than an authoritative withdrawal, so legacy step, retry and run asks stay open.
+    // Rolling-upgrade contract: once a modern hub delivered `needs` or `ask_pending`, Go `omitempty` omission is an
+    // authoritative withdrawal (for example a modern no-ask needs_you interruption). It clears the old asks and
+    // `view.since`, so a mixed deployment that falls back to an older hub and then returns to a modern hub triggers
+    // one bounded detail recovery read and dedupes after that.
+    val unknownHubOmission = needsYouPhase && !closed && !cancelled && !superseded &&
+        askPending == null && !askPendingAuthoritative && summaryNeeds == null &&
+        previous?.askPending == null &&
+        (base.ask != null || (previous?.needs == null && !oldView?.asks.isNullOrEmpty()))
     val clearedFailedStart = closed || cancelled || superseded || when (this.phase) {
         CoreTaskPhase.Working, CoreTaskPhase.Waiting, CoreTaskPhase.PendingReview -> true
         CoreTaskPhase.Idle -> idle != null && idle.reason != CoreTaskIdleReason.StartFailed
         CoreTaskPhase.NeedsYou ->
-            (needs == null && coreProjection) || (needs != null && needs.kind != "retry")
+            (needs != null && needs.kind != "retry") ||
+                (needs == null && coreProjection && !unknownHubOmission)
         else -> false
     }
     val nextAskPending = when {
@@ -423,8 +447,6 @@ internal fun CoreTaskRowWire.mergeInto(
     val sameRoundDecisionActive = needsYouPhase &&
         base.ask?.isDecisionOrBlocked() == true && oldView?.asks.hasSameRoundDecision(base.ask) &&
         (nextAskPending != false || needsDecisionSameRound)
-    val unknownHubOmission = needsYouPhase && askPending == null && !askPendingAuthoritative &&
-        summaryNeeds == null && previous?.askPending == null && base.ask != null
     val clearedAsk = when {
         closed || cancelled || askPending == false -> true
         detailAuthoritative -> false
@@ -494,7 +516,11 @@ internal fun CoreTaskRowWire.mergeInto(
             if (!needsYouPhase) {
                 asks = asks?.filterNot { it.isStepAsk() }?.takeIf { it.isNotEmpty() }
             }
-            if (!needsYouPhase && oldNeeds != null && oldNeeds.kind != CoreTaskNeedsKind.Retry) {
+            // Leaving Needs you withdraws every cached ask; only a cleared Retry need keeps its non-retry asks, and a
+            // detail fold without a view keeps legacy non-Core view state it did not send.
+            if (!needsYouPhase && !detailAuthoritative &&
+                (oldNeeds == null || oldNeeds.kind != CoreTaskNeedsKind.Retry)
+            ) {
                 asks = null
             }
             if (taskAskWithdrawn && preserveViewNeeds) {
@@ -503,6 +529,12 @@ internal fun CoreTaskRowWire.mergeInto(
             asks
         }
     }
+    val nextAsk = if (clearedAsk) null else base.ask
+    // Withdrawing the cached asks without a new leading need also drops the timestamp they confirmed, so a modern hub
+    // returning after an older-hub omission triggers one bounded detail recovery read instead of spinning on a stale
+    // round. A new leading need keeps the confirmed timestamp so its unrefreshed round still retries its detail read.
+    val withdrawnViewAsks = needsYouPhase && summaryNeeds == null && nextAsks == null && nextAsk == null &&
+        !oldView?.asks.isNullOrEmpty()
     val view = if (oldView == null) {
         TodoSummary(phase = phase, section = section, reason = nextReason, canWait = if (canWait) true else null)
     } else {
@@ -513,6 +545,7 @@ internal fun CoreTaskRowWire.mergeInto(
             line = nextLine,
             canWait = if (canWait) true else null,
             asks = nextAsks,
+            since = if (withdrawnViewAsks) null else oldView.since,
         )
     }
     val staleCancellation = !cancelled && base.doneBy == "cancelled"
@@ -568,7 +601,7 @@ internal fun CoreTaskRowWire.mergeInto(
         rolePipeline = rolePipeline ?: base.rolePipeline,
         manager = owner ?: base.manager,
         itemType = "task",
-        ask = if (clearedAsk) null else base.ask,
+        ask = nextAsk,
         askPending = nextAskPending,
         phase = this.phase,
         freshness = nextFreshness,
@@ -704,6 +737,11 @@ internal fun mergeCoreTaskDetail(previous: Todo?, raw: JsonObject, owner: String
     val detailNeedsKind = summary?.needs?.kind?.takeIf { it.isNotBlank() }
         ?: decoded.needs?.kind?.raw?.takeIf { it.isNotBlank() }
     val detailNeedsSince = summary?.needs?.since ?: decoded.needs?.since
+    // Same rolling-upgrade contract for details: an older hub omitting `needs` and `ask_pending` from a row that never
+    // carried them is unknown, while an explicit key or a modern cached row makes the omission authoritative. Clearing
+    // the withdrawn asks and `view.since` lets a later modern summary recover through one bounded detail read.
+    val detailNeedsAuthoritative = raw.containsKey("needs") || raw.containsKey("ask_pending") ||
+        observedAskPending || previousNeedsKind != null
     val detailNeedsKindChanged = previousNeedsKind != null && detailNeedsKind != null &&
         detailNeedsKind != previousNeedsKind
     val detailViewSince = if (!raw.containsKey("view")) {
@@ -730,6 +768,7 @@ internal fun mergeCoreTaskDetail(previous: Todo?, raw: JsonObject, owner: String
                 detailNeedsSince = detailNeedsSince,
                 previousNeedsKind = previousNeedsKind,
                 activeAsk = activeAsk,
+                detailNeedsAuthoritative = detailNeedsAuthoritative,
             )
         }?.takeIf { it.isNotEmpty() }
         decoded.copy(view = decoded.view?.copy(asks = kept))
@@ -745,6 +784,11 @@ internal fun mergeCoreTaskDetail(previous: Todo?, raw: JsonObject, owner: String
         manager = owner ?: reconciled.manager ?: previous?.manager,
         itemType = "task",
     )
+    // A detail that withdraws the cached asks without a new leading need also drops the withdrawn asks' timestamp,
+    // so a modern hub returning afterwards recovers through one bounded detail read and then dedupes.
+    val withdrawnViewAsks = !raw.containsKey("view") && detailViewSince == null && detailNeedsKind == null &&
+        merged.phase == CoreTaskPhase.NeedsYou && merged.ask == null &&
+        merged.view?.asks.isNullOrEmpty() && !previous?.view?.asks.isNullOrEmpty()
     return merged.copy(
         wait = previous?.wait ?: merged.wait,
         after = if (raw.containsKey("after")) decoded.after else previous?.after ?: decoded.after,
@@ -754,7 +798,11 @@ internal fun mergeCoreTaskDetail(previous: Todo?, raw: JsonObject, owner: String
         effectiveDirectionId = if (raw.containsKey("effective_direction_id")) merged.effectiveDirectionId
             else previous?.effectiveDirectionId ?: decoded.effectiveDirectionId,
         // Only a successful detail read confirms the ask round's timestamp, so later narrow polls dedupe it.
-        view = if (detailViewSince != null) merged.view?.copy(since = detailViewSince) else merged.view,
+        view = when {
+            detailViewSince != null -> merged.view?.copy(since = detailViewSince)
+            withdrawnViewAsks -> merged.view?.copy(since = null)
+            else -> merged.view
+        },
     )
 }
 
