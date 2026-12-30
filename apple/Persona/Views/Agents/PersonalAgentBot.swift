@@ -103,6 +103,20 @@ nonisolated extension PersonalAgentSession {
         return SessionKey(group: group, machineID: bot.machineId, sessionID: session.rawValue)
     }
 
+    /// Which chat asks `question`, on its line under the bot. The title is the one the hub gives the question now: it can keep
+    /// one back that the chat has (#50636), so `row`, the chat's own, never fills it in. The row says only whether the chat is
+    /// closed, sooner than the question does, and whether anybody has named it.
+    func place(of question: BotWaiting, row: Session?) -> String {
+        let home = question.sessionId != nil && question.sessionId?.rawValue == bot?.sessionId
+        let closed = row.map { $0.status == .offline } ?? question.closed
+        let name = BotChatName.text(title: question.chatTitle, home: home, closed: closed || row?.bot?.untitled == true ? closed : nil)
+            ?? String(localized: "Another Chat [Bot Chat Name]")
+        // An approval asks nothing in words: only its chat is said.
+        let chat = question.ask == nil ? name : String(localized: "Question in \(name)")
+        guard question.terminalOnly || question.sessionId == nil else { return chat }
+        return chat + " · " + String(localized: "Answer it in Orca")
+    }
+
     /// The bot's Home Chat, when that is where the answer to a question of `chat`'s goes. The bot's computer decides as the
     /// answer reaches it: an open chat takes its own, for a closed one the Home Chat does. `status`: of `chat`'s own row, from
     /// the same look at Orca; `offline` is closed and nothing else is. What the bot's row says of it (`BotWaiting.closed`)

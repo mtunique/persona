@@ -352,9 +352,8 @@ private struct BotChatRow: View {
 /// question's card is; one Persona cannot open says where it is answered instead.
 struct BotQuestionRow: View {
     let question: BotWaiting
-    let bot: PersonalAgentSession
-    /// Whether the asking chat is closed, by its own session; the bot's row says so later and only without one.
-    var closed: Bool?
+    /// `PersonalAgentSession.place(of:row:)`.
+    let place: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
@@ -369,14 +368,5 @@ struct BotQuestionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
-    }
-
-    private var place: String {
-        let home = question.sessionId != nil && question.sessionId?.rawValue == bot.bot?.sessionId
-        let name = BotChatName.text(title: question.chatTitle, home: home, closed: closed ?? question.closed) ?? ""
-        // An approval asks nothing in words: only its chat is said.
-        let chat = question.ask == nil ? name : String(localized: "Question in \(name)")
-        guard question.terminalOnly || question.sessionId == nil else { return chat }
-        return chat + " · " + String(localized: "Answer it in Orca")
     }
 }

@@ -88,9 +88,9 @@ struct PersonalAgentListView: View {
                         ForEach(s.bot?.waiting ?? []) { question in
                             Group {
                                 if let chat = s.chat(asking: question, group: group) {
-                                    SettingsListLink(value: chat) { BotQuestionRow(question: question, bot: s, closed: model.session(chat).map { $0.status == .offline }) }
+                                    SettingsListLink(value: chat) { BotQuestionRow(question: question, place: s.place(of: question, row: model.session(chat))) }
                                 } else {
-                                    BotQuestionRow(question: question, bot: s)
+                                    BotQuestionRow(question: question, place: s.place(of: question, row: nil))
                                 }
                             }
                             .accessibilityIdentifier("personalAgents.question")

@@ -618,6 +618,75 @@ import PersonaWire
         #expect(hub.sent("POST", Self.path + "/open").count == 2, "a chat with a session needs no request")
     }
 
+    // MARK: A title kept back from a question
+
+    /// The hub can keep a chat's title from its question while the chat has one, and give it back (#50636). The Bots page says
+    /// what each answer says, whichever way it comes: a change, a list read anew, or the next page of an older list. The same
+    /// ids on another computer keep theirs, the counts and the order stay, and a tap opens the chat that asks.
+    @Test func aQuestionSaysTheTitleItHasNowAndNoEarlierOne() async throws {
+        let hub = FakeHub(), list = PersonalAgentListModel(), twin = "bot_orca-9:endpoint", late = "bot_orca-5:endpoint"
+        let key = SessionKey(machineID: "m1", sessionID: "side1")
+        // The chat's own row has the title throughout.
+        let row = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"m1","session_id":"side1","title":"Paint","cwd":"/tmp/b","status":"idle","bot":{"id":"b-1","name":"Helper"}}"#.utf8))
+        func asks(_ title: String?, machine: String = "m1") -> String {
+            #"{"botId":"b-1","machineId":"\#(machine)","sessionId":"home1","status":"needs_you","needsYou":1,"ask":"Go on?","waiting":[{"id":"q1","sessionId":"side1","ask":"Go on?"\#(title.map { #","chatTitle":"\#($0)""# } ?? "")}]}"#
+        }
+        func page(_ rows: [String], revision: Int, more: Bool = false) -> Data {
+            Data(#"{"sessions":[\#(rows.joined(separator: ","))],"remove":[],"has_more":\#(more),"next_cursor":"next","revision":"\#(revision)","total":3,"counts":{"total":3,"machine":{},"project":{},"group":{},"state":{"needs_you":3},"revision":"\#(revision)"}}"#.utf8)
+        }
+        var full = page([Self.json(asks("Paint")), Self.json(asks("Paint", machine: "m2"), id: twin)], revision: 1, more: true), change = full
+        hub.on("GET", "/api/v1/agents/sessions") { request in
+            // The rest of the first list, frozen as it was then.
+            if request.query["cursor"] != nil { return page([Self.json(asks("Paint"), id: late, rank: 1)], revision: 1) }
+            return request.query["since"] == nil ? full : change
+        }
+        func says(_ id: String = Self.row) throws -> String {
+            let s = try #require(list.page?.rows.first { $0.id == id }), question = try #require(s.bot?.waiting.first)
+            #expect(s.chat(asking: question, group: "") == SessionKey(machineID: id == twin ? "m2" : "m1", sessionID: "side1") && question.ask == "Go on?")
+            #expect(s.place(of: question, row: nil) == s.place(of: question, row: id == twin ? nil : row), "with or without its session: the row adds nothing")
+            return s.place(of: question, row: row)
+        }
+        await list.load(hub.client, query: SessionListQuery(provider: "bot"), prefs: PersonalAgentPrefsStore(defaults: try #require(UserDefaults(suiteName: "bot-titles-" + UUID().uuidString))))
+        #expect(try says() == "在「Paint」中提问" && says(twin) == "在「Paint」中提问" && row.key == key)
+
+        for kept in [nil, "", "  "] as [String?] {
+            change = page([Self.json(asks(kept)), Self.json(asks(kept), id: late, rank: 1)], revision: 2)
+            await list.page?.synchronize()
+            #expect(try says() == "在「另一个聊天」中提问" && says(twin) == "在「Paint」中提问", "a change")
+            change = page([Self.json(asks("Paint"))], revision: 3)
+            await list.page?.synchronize()
+            #expect(try says() == "在「Paint」中提问", "given back")
+        }
+        change = page([Self.json(asks(nil))], revision: 4)
+        await list.page?.synchronize()
+        await list.page?.next()
+        #expect(try says() == "在「另一个聊天」中提问" && says(late) == "在「另一个聊天」中提问", "nor by an older page of the list")
+        #expect(list.page?.rows.map(\.id) == [Self.row, twin, late] && list.page?.counts?.state["needs_you"] == 3)
+        #expect(PersonalAgentArrange.arrange(list.page?.rows ?? [], prefs: PersonalAgentPrefs()).first?.sessions.count == 3)
+
+        full = page([Self.json(asks(nil)), Self.json(asks("Paint", machine: "m2"), id: twin)], revision: 5)
+        await list.page?.reload()
+        #expect(try says() == "在「另一个聊天」中提问" && says(twin) == "在「Paint」中提问", "a list read anew")
+    }
+
+    /// Our own words for a chat without a title: a New Chat is one nobody has named, and only its own row tells.
+    @Test func aQuestionWithoutATitleCallsItsChatWhatItIs() throws {
+        func says(_ question: String, untitled: Bool? = nil, status: String = "idle") throws -> String {
+            let s = try session(#"{"botId":"b-1","machineId":"m1","sessionId":"home1","status":"needs_you","waiting":[{"id":"q"\#(question)}]}"#)
+            let row = try untitled.map { try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"m1","session_id":"side1","title":"Secret","cwd":"/tmp/b","status":"\#(status)","bot":{"id":"b-1","name":"Helper","untitled":\#($0)}}"#.utf8)) }
+            return s.place(of: try #require(s.bot?.waiting.first), row: row)
+        }
+        let side = #","sessionId":"side1","ask":"Go on?""#
+        #expect(try says(side) == "在「另一个聊天」中提问" && says(side + #","closed":true"#) == "在「之前的聊天」中提问", "no session: by the question alone")
+        #expect(try says(side, untitled: false) == "在「另一个聊天」中提问" && says(side, untitled: true) == "在「新聊天」中提问")
+        #expect(try says(side, untitled: false, status: "offline") == "在「之前的聊天」中提问" && says(side, untitled: true, status: "offline") == "在「之前的聊天」中提问")
+        #expect(try says(side + #","closed":true"#, untitled: true) == "在「新聊天」中提问", "its own row is sooner")
+        #expect(try says(#","sessionId":"home1","ask":"Go on?""#) == "在「主聊天」中提问")
+        #expect(try says(#","sessionId":"side1""#) == "另一个聊天" && says(#","sessionId":"side1","chatTitle":"Paint""#, untitled: false) == "Paint", "an approval")
+        #expect(try says(#","ask":"Go on?""#) == "在「另一个聊天」中提问 · 请在 Orca 中回答")
+        #expect(try says(side + #","chatTitle":"Paint","terminalOnly":true"#) == "在「Paint」中提问 · 请在 Orca 中回答")
+    }
+
     // MARK: The bot of a chat's page
 
     @Test func aPageFindsItsBotByComputerAndIDAndFollowsOnlyIt() async throws {
