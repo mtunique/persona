@@ -52,6 +52,27 @@ func TestRepeatDecisionRequiresOwnerQuoteAndRejectsDiscard(t *testing.T) {
 	})
 }
 
+func TestUnmarkedCalmMergeDoesNotBecomeRepeat(t *testing.T) {
+	e := repeatToolEntry("entry-calm-merge", "2026-12-28")
+	keep := dispRule("rule-keep-calm", ledger.StatusActive)
+	drop := dispRule("rule-drop-calm", ledger.StatusActive)
+	e.LedgerRef = drop.ID
+	a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e}, keep, drop)
+	out, err := callDecide(a, dispositionDecision{Action: "merge", KeepID: keep.ID, DropIDs: []string{drop.ID},
+		CorrectionIDs: []string{e.ID}, ExpectedRevisions: map[string]uint64{keep.ID: keep.Revision, drop.ID: drop.Revision}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = out
+	decided := st.S.Entries[e.ID]
+	if entry.SupervisorRepeatDay(decided, "") != "" || st.S.EntryIsCorrectionForCount(decided) {
+		t.Fatal("unmarked merge became a repeat correction")
+	}
+	if got := a.ledgerSnapshot().Rules[keep.ID].ViolationCount; got != 0 {
+		t.Fatalf("unmarked merge added %d violations", got)
+	}
+}
+
 func TestRepeatRouteCountsInWeeklyViolationRouteAndMemberSummaryThenUndo(t *testing.T) {
 	day := "2026-12-28"
 	e := repeatToolEntry("entry-repeat-count", day)
