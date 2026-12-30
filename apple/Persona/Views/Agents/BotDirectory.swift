@@ -98,7 +98,9 @@ import PersonaWire
 @MainActor @Observable final class BotChatsModel {
     enum Work: Hashable { case starting, opening(BotChatID) }
 
-    private(set) var target: BotChatTarget?
+    /// The bot whose chats are listed, and the account a new one is asked for with.
+    private(set) var key: BotChatRequests.Key?
+    var target: BotChatTarget? { key?.target }
     private(set) var sections: BotChatList.Sections?
     private(set) var loading = false
     /// Why the list is not the hub's latest; the chats read before stay listed.
@@ -108,8 +110,11 @@ import PersonaWire
     private(set) var workFailure: String?
     /// What is left of a new chat asked for earlier (`BotChatRequests.Outcome`).
     private(set) var earlier: BotChatRequests.Outcome?
-    /// By the latest read only: a list that could not be read again allows nothing.
-    private(set) var canStart = false
+    /// By the latest read only: a list that could not be read again allows no new request.
+    private var allowed = false
+    /// Whether New Chat, or Try Again, is offered. A request that was not confirmed can be finished whatever the list says
+    /// now, also while the bot's computer is away: the hub may know by now which chat it became, and else it says so.
+    var canStart: Bool { allowed || earlier == .unconfirmed }
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private let requests: BotChatRequests
 
@@ -119,22 +124,26 @@ import PersonaWire
     /// An open chat no list has yet: worth another read in a moment.
     var hasUnlisted: Bool { sections.map { ($0.home + $0.other + $0.automatic).contains { $0.way == .unlisted } } == true }
 
-    func load(_ target: BotChatTarget, api: APIClient) async {
+    func load(_ target: BotChatTarget, account: String, api: APIClient) async {
+        await load(BotChatRequests.Key(account: account, target: target), api: api)
+    }
+
+    private func load(_ key: BotChatRequests.Key, api: APIClient) async {
         generation += 1
         let mine = generation
-        if self.target != target {
-            self.target = target
+        if self.key != key {
+            self.key = key
             sections = nil
             failure = nil
             workFailure = nil
             work = nil
             earlier = nil
-            canStart = false
+            allowed = false
         }
         loading = true
         let result: Result<BotChatList, Error>
-        do { result = .success(try await api.botChats(target)) } catch { result = .failure(error) }
-        let left = await requests.outcome(target)
+        do { result = .success(try await api.botChats(key.target)) } catch { result = .failure(error) }
+        let left = await requests.outcome(key)
         guard mine == generation else { return }
         loading = false
         earlier = left
@@ -142,21 +151,21 @@ import PersonaWire
         case .success(let list):
             let next = list.sections
             if sections != next { sections = next }
-            canStart = list.canCreate
+            allowed = list.canCreate
             failure = nil
         case .failure(let error):
-            canStart = false
+            allowed = false
             if !error.isCancellation { failure = BotChatError.words(error) }
         }
     }
 
     /// Where a tap on `chat` goes; nil when it goes nowhere, `workFailure` then saying why.
     func open(_ chat: BotChat, api: APIClient) async -> SessionKey? {
-        guard let target else { return nil }
+        guard let key else { return nil }
         switch chat.way {
-        case .session(let id): return target.address.key(id)
+        case .session(let id): return key.target.address.key(id)
         case .unlisted, .unavailable: return nil
-        case .open: return await run(.opening(chat.id), for: target) { try await api.openBotChat(chat.id, of: target) }
+        case .open: return await run(.opening(chat.id), for: key) { try await api.openBotChat(chat.id, of: key.target) }
         }
     }
 
@@ -164,32 +173,32 @@ import PersonaWire
     /// came of that one, a tap with the button saying so (`earlier`) starts another; the first answer that says it only
     /// reads the list again.
     func start(api: APIClient) async -> SessionKey? {
-        guard let target, canStart, work == nil else { return nil }
+        guard let key, canStart, work == nil else { return nil }
         let requests = requests, another = earlier == .unresolved
-        let key = await run(.starting, for: target) {
-            try await requests.start(target, another: another) { id in try await api.startBotChat(target, clientId: id) }
+        let chat = await run(.starting, for: key) {
+            try await requests.start(key, another: another) { id in try await api.startBotChat(key.target, clientId: id) }
         }
-        let left = await requests.outcome(target)
-        guard self.target == target else { return key }
+        let left = await requests.outcome(key)
+        guard self.key == key else { return chat }
         earlier = left
-        if key == nil, left == .unresolved {
+        if chat == nil, left == .unresolved {
             let why = workFailure
-            await load(target, api: api)
-            if self.target == target { workFailure = why }
+            await load(key, api: api)
+            if self.key == key { workFailure = why }
         }
-        return key
+        return chat
     }
 
-    private func run(_ next: Work, for target: BotChatTarget, _ body: () async throws -> SessionKey) async -> SessionKey? {
+    private func run(_ next: Work, for key: BotChatRequests.Key, _ body: () async throws -> SessionKey) async -> SessionKey? {
         guard work == nil else { return nil } // a second tap while one is on its way
         work = next
         workFailure = nil
         let result: Result<SessionKey, Error>
         do { result = .success(try await body()) } catch { result = .failure(error) }
-        guard self.target == target, work == next else { return nil } // the sheet shows another bot now
+        guard self.key == key, work == next else { return nil } // the sheet shows another bot now
         work = nil
         switch result {
-        case .success(let key): return key
+        case .success(let chat): return chat
         case .failure(let error):
             workFailure = BotChatError.words(error)
             return nil

@@ -168,13 +168,18 @@ struct BotChatsSheet: View {
             ForEach(sections.home) { row($0, waiting: waiting) }
             if chats.canStart { newChat } else if chats.isEmpty { Text("No chats yet [Bot Chats]").foregroundStyle(.secondary) }
         } footer: {
-            if let failure = chats.workFailure {
-                Text(failure).foregroundStyle(Theme.danger).accessibilityIdentifier("bot-chats.failure")
-            } else if chats.work == nil {
-                switch chats.earlier {
-                case .unconfirmed: Text("The last new chat wasn't confirmed. Trying again won't start a second one.")
-                case .unresolved: Text("The last new chat may already be in the list. Open it there, or start another.")
-                case nil: EmptyView()
+            if chats.work == nil, chats.workFailure != nil || chats.earlier != nil {
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    if let failure = chats.workFailure {
+                        // Of a request that may have made its chat, why nothing is known yet: not that it failed.
+                        Text(failure).foregroundStyle(chats.earlier == nil ? Theme.danger : Color.secondary)
+                            .accessibilityIdentifier("bot-chats.failure")
+                    }
+                    if chats.earlier == .unconfirmed {
+                        Text("The last new chat wasn't confirmed. Trying again won't start a second one.")
+                    } else if chats.earlier == .unresolved, chats.workFailure == nil {
+                        Text("The last new chat may already be in the list. Open it there, or start another.")
+                    }
                 }
             }
         }
@@ -235,8 +240,8 @@ struct BotChatsSheet: View {
     }
 
     private func load(_ target: BotChatTarget?) async {
-        guard let target, let api = model.api(bot.group) else { return }
-        await chats.load(target, api: api)
+        guard let target, let api = model.api(bot.group), let account = model.phoneAccount(in: bot.group) else { return }
+        await chats.load(target, account: account, api: api)
     }
 
     private func take(_ picked: Pick) {

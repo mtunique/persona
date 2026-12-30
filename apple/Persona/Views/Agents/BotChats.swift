@@ -152,13 +152,18 @@ nonisolated enum BotChatError: Error, LocalizedError {
 }
 
 nonisolated extension BotChatError {
-    /// What a failed call says to the user. The hub's own words for these refusals name request ids and are for a log.
+    /// What a failed call says to the user. The hub's own words for these refusals name rows and request ids and are for a
+    /// log, so only what it wrote for the user, or a code the app has words for, is said as it is.
     static func words(_ error: Error) -> String {
-        switch (error as? APIError)?.code {
-        case "bot_chat_unavailable": String(localized: "The bot's computer didn't answer. Try again in a moment.")
-        case "bot_chat_unsupported": String(localized: "The bot's computer can't do this right now")
-        case "bot_chat_conflict": String(localized: "This list is out of date. Refresh and try again.")
-        default: error.isTimeout ? String(localized: "The bot's computer didn't answer. Try again in a moment.") : error.localizedDescription
+        guard let refusal = error as? APIError else {
+            return error.isTimeout ? String(localized: "The bot's computer didn't answer. Try again in a moment.") : error.localizedDescription
+        }
+        if refusal.userMessage != nil || refusal.businessMessage != nil { return refusal.localizedDescription }
+        return switch refusal.status {
+        case 401, 403: String(localized: "This device isn't allowed to make changes")
+        case 404: String(localized: "The bot's computer can't do this right now") // also a bot whose computer is away
+        case 400 ..< 500: String(localized: "This list is out of date. Refresh and try again.")
+        default: String(localized: "The bot's computer didn't answer. Try again in a moment.")
         }
     }
 }
@@ -218,9 +223,10 @@ nonisolated struct BotChatReceipt: Decodable, Hashable, Sendable {
     }
 }
 
-/// The new chats asked for and not known to have started: one per bot, kept on this device until the hub says which chat
-/// it became. The same request goes out again after a lost answer, a reconnect or a restart of the app, so the hub can
-/// tell it from a second one: Orca itself starts another chat for an id it was sent before, once that chat has a message.
+/// The new chats asked for and not known to have started: one per account and bot, kept on this device until the hub says
+/// which chat it became. The same request goes out again after a lost answer, a reconnect or a restart of the app, so the
+/// hub can tell it from a second one: Orca itself starts another chat for an id it was sent before, once that chat has a
+/// message.
 actor BotChatRequests {
     static let shared = BotChatRequests()
 
@@ -232,47 +238,55 @@ actor BotChatRequests {
         case unresolved
     }
 
+    /// Whose request it is, and for which bot. Only the pairing that made a request may send it again: to another hub, or
+    /// under another identity, the same id would start a second chat.
+    struct Key: Codable, Hashable, Sendable {
+        /// `AppModel.phoneAccount(in:)`.
+        let account: String
+        let target: BotChatTarget
+    }
+
     private struct Kept: Codable { var id: UUID; var outcome: Outcome }
 
     private let folder: URL?
-    private var running = Set<BotChatTarget>()
-    private var kept: [BotChatTarget: Kept]?
+    private var running = Set<Key>()
+    private var kept: [Key: Kept]?
 
     init(folder: URL? = nil) { self.folder = folder }
 
     /// Nil: nothing is left of an earlier request, or it is still on its way.
-    func outcome(_ target: BotChatTarget) -> Outcome? { running.contains(target) ? nil : load()[target]?.outcome }
+    func outcome(_ key: Key) -> Outcome? { running.contains(key) ? nil : load()[key]?.outcome }
 
     /// Starts a chat, or finishes the one asked for before. `send` gets the request's id; a second call while one is on
     /// its way sends nothing. An unresolved request is never sent again, and only `another`, the user's own choice made
     /// with the chats in sight, gives it up for a new one.
-    func start(_ target: BotChatTarget, another: Bool = false, send: @Sendable (UUID) async throws -> BotChatReceipt) async throws -> SessionKey {
-        guard running.insert(target).inserted else { throw BotChatError.busy }
-        defer { running.remove(target) }
-        var earlier = load()[target]
+    func start(_ key: Key, another: Bool = false, send: @Sendable (UUID) async throws -> BotChatReceipt) async throws -> SessionKey {
+        guard running.insert(key).inserted else { throw BotChatError.busy }
+        defer { running.remove(key) }
+        var earlier = load()[key]
         if earlier?.outcome == .unresolved {
             guard another else { throw BotChatError.unresolved }
             earlier = nil
         }
         let id = earlier?.id ?? UUID()
         if earlier == nil { // on disk before it is sent: an answer that never comes must not lose it
-            let before = kept?[target]
-            kept?[target] = Kept(id: id, outcome: .unconfirmed)
-            guard save() else { kept?[target] = before; throw BotChatError.storage }
+            let before = kept?[key]
+            kept?[key] = Kept(id: id, outcome: .unconfirmed)
+            guard save() else { kept?[key] = before; throw BotChatError.storage }
         }
         do {
-            let key = try await send(id).destination(for: target)
-            settle(target, nil)
-            return key
+            let chat = try await send(id).destination(for: key.target)
+            settle(key, nil)
+            return chat
         } catch {
             switch (error as? APIError)?.code {
             case "bot_chat_unresolved":
-                settle(target, Kept(id: id, outcome: .unresolved))
+                settle(key, Kept(id: id, outcome: .unresolved))
                 throw BotChatError.unresolved
-            case "bot_chat_conflict": settle(target, nil) // another bot's request: never this one's chat
+            case "bot_chat_conflict": settle(key, nil) // another bot's request: never this one's chat
             default:
                 // Only a refusal of its very first try says for certain that no chat came of it.
-                if earlier == nil, Self.refused(error) { settle(target, nil) }
+                if earlier == nil, Self.refused(error) { settle(key, nil) }
             }
             throw error
         }
@@ -285,16 +299,16 @@ actor BotChatRequests {
         return [400, 401, 403, 404, 405].contains(status)
     }
 
-    private func settle(_ target: BotChatTarget, _ left: Kept?) {
-        kept?[target] = left
+    private func settle(_ key: Key, _ left: Kept?) {
+        kept?[key] = left
         _ = save() // left on disk by a failed write, the request only finishes the same chat again after a restart
     }
 
-    private func load() -> [BotChatTarget: Kept] {
+    private func load() -> [Key: Kept] {
         if let kept { return kept }
         let saved = LocalStateStore.fileURL("bot-chat-requests", in: folder)
             .flatMap { try? Data(contentsOf: $0) }
-            .flatMap { try? JSONDecoder().decode([BotChatTarget: Kept].self, from: $0) } ?? [:]
+            .flatMap { try? JSONDecoder().decode([Key: Kept].self, from: $0) } ?? [:]
         kept = saved
         return saved
     }

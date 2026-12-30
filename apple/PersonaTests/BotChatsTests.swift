@@ -10,6 +10,7 @@ import PersonaWire
     private static let path = "/api/v1/agents/sessions/bot_orca-1%3Aendpoint/chats"
     private static let bot = BotAddress(group: "", machine: "m1", bot: "b-1")!
     private static let target = BotChatTarget(row: BotRowID(rawValue: row), address: bot)
+    private static let asked = BotChatRequests.Key(account: "phone", target: target)
     private static let other = BotChatTarget(row: BotRowID(rawValue: "bot_orca-2:endpoint"), address: BotAddress(group: "", machine: "m1", bot: "b-2")!)
 
     /// The server's own example (#50238).
@@ -212,22 +213,22 @@ import PersonaWire
                                               .failure(APIError(status: 404, message: "unknown")), try made("new1"), try made("new2")])
         var requests = BotChatRequests(folder: folder)
         for _ in 0 ..< 2 {
-            await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
-            #expect(await requests.outcome(Self.target) == .unconfirmed)
+            await #expect(throws: (any Error).self) { try await requests.start(Self.asked) { try await sends.send($0) } }
+            #expect(await requests.outcome(Self.asked) == .unconfirmed)
         }
-        #expect(await requests.outcome(Self.other) == nil, "another bot has nothing to finish")
+        #expect(await requests.outcome(.init(account: "phone", target: Self.other)) == nil, "another bot has nothing to finish")
         // The app was closed meanwhile; and a refusal now says nothing about the first two tries.
         requests = BotChatRequests(folder: folder)
-        #expect(await requests.outcome(Self.target) == .unconfirmed)
-        await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
-        #expect(await requests.outcome(Self.target) == .unconfirmed)
-        #expect(try await requests.start(Self.target) { try await sends.send($0) } == SessionKey(machineID: "m1", sessionID: "new1"))
-        #expect(await requests.outcome(Self.target) == nil)
+        #expect(await requests.outcome(Self.asked) == .unconfirmed)
+        await #expect(throws: (any Error).self) { try await requests.start(Self.asked) { try await sends.send($0) } }
+        #expect(await requests.outcome(Self.asked) == .unconfirmed)
+        #expect(try await requests.start(Self.asked) { try await sends.send($0) } == SessionKey(machineID: "m1", sessionID: "new1"))
+        #expect(await requests.outcome(Self.asked) == nil)
         // Confirmed: Orca starts another chat for an id once that chat has a message, so the next one gets its own.
-        #expect(try await requests.start(Self.target) { try await sends.send($0) } == SessionKey(machineID: "m1", sessionID: "new2"))
+        #expect(try await requests.start(Self.asked) { try await sends.send($0) } == SessionKey(machineID: "m1", sessionID: "new2"))
         let ids = await sends.ids
         #expect(Set(ids.prefix(4)).count == 1 && ids.count == 5 && ids[4] != ids[0])
-        #expect(await BotChatRequests(folder: folder).outcome(Self.target) == nil)
+        #expect(await BotChatRequests(folder: folder).outcome(Self.asked) == nil)
     }
 
     /// No answer in time, a dropped connection and every 5xx are one thing: not known yet. The hub may still be starting the
@@ -240,14 +241,43 @@ import PersonaWire
             let folder = folder(), sends = Sends([.failure(error), .failure(error), try made("one")])
             for _ in 0 ..< 2 {
                 let requests = BotChatRequests(folder: folder)
-                await #expect(throws: (any Error).self, "\(error)") { try await requests.start(Self.target) { try await sends.send($0) } }
-                #expect(await requests.outcome(Self.target) == .unconfirmed, "\(error)")
+                await #expect(throws: (any Error).self, "\(error)") { try await requests.start(Self.asked) { try await sends.send($0) } }
+                #expect(await requests.outcome(Self.asked) == .unconfirmed, "\(error)")
             }
             let requests = BotChatRequests(folder: folder)
-            #expect(try await requests.start(Self.target) { try await sends.send($0) }.sessionID == "one", "\(error)")
+            #expect(try await requests.start(Self.asked) { try await sends.send($0) }.sessionID == "one", "\(error)")
             let ids = await sends.ids
             #expect(ids.count == 3 && Set(ids).count == 1, "\(error)")
-            #expect(await requests.outcome(Self.target) == nil, "\(error)")
+            #expect(await requests.outcome(Self.asked) == nil, "\(error)")
+        }
+    }
+
+    /// The same app paired again, or with another hub, lists the same bot: the request before is not that account's to send,
+    /// where its id would start a second chat, and waits for the account that made it.
+    @Test func aRequestIsOnlyEverSentByTheAccountThatMadeIt() async throws {
+        let folder = folder(), sends = Sends([.failure(URLError(.timedOut)), try made("theirs"), try made("mine")])
+        let requests = BotChatRequests(folder: folder), another = BotChatRequests.Key(account: "paired again", target: Self.target)
+        await #expect(throws: (any Error).self) { try await requests.start(Self.asked) { try await sends.send($0) } }
+        #expect(await requests.outcome(another) == nil)
+        #expect(try await requests.start(another) { try await sends.send($0) }.sessionID == "theirs")
+        let later = BotChatRequests(folder: folder)
+        #expect(await later.outcome(Self.asked) == .unconfirmed)
+        #expect(try await later.start(Self.asked) { try await sends.send($0) }.sessionID == "mine")
+        let ids = await sends.ids
+        #expect(ids[0] == ids[2] && ids[1] != ids[0])
+    }
+
+    /// Once a try has an unknown outcome, a refusal of a later one is about now, not about that try.
+    @Test func aRefusalAfterAnUnknownOutcomeKeepsTheID() async throws {
+        for status in [400, 401, 403, 404] {
+            let sends = Sends([.failure(URLError(.networkConnectionLost)), .failure(APIError(status: status, message: "no")), try made("one")])
+            let requests = BotChatRequests(folder: folder())
+            for _ in 0 ..< 2 {
+                await #expect(throws: (any Error).self) { try await requests.start(Self.asked) { try await sends.send($0) } }
+                #expect(await requests.outcome(Self.asked) == .unconfirmed, "\(status)")
+            }
+            #expect(try await requests.start(Self.asked) { try await sends.send($0) }.sessionID == "one")
+            #expect(Set(await sends.ids).count == 1, "\(status)")
         }
     }
 
@@ -260,62 +290,62 @@ import PersonaWire
     @Test func anUnresolvedRequestIsNeverSentAgainByItself() async throws {
         let folder = folder(), sends = Sends([Self.refusal(409, "bot_chat_unresolved"), try made("other")])
         var requests = BotChatRequests(folder: folder)
-        await #expect(throws: BotChatError.unresolved) { try await requests.start(Self.target) { try await sends.send($0) } }
+        await #expect(throws: BotChatError.unresolved) { try await requests.start(Self.asked) { try await sends.send($0) } }
         requests = BotChatRequests(folder: folder)
-        #expect(await requests.outcome(Self.target) == .unresolved, "after a restart too")
-        for _ in 0 ..< 2 { await #expect(throws: BotChatError.unresolved) { try await requests.start(Self.target) { try await sends.send($0) } } }
+        #expect(await requests.outcome(Self.asked) == .unresolved, "after a restart too")
+        for _ in 0 ..< 2 { await #expect(throws: BotChatError.unresolved) { try await requests.start(Self.asked) { try await sends.send($0) } } }
         #expect(await sends.ids.count == 1)
-        #expect(try await requests.start(Self.target, another: true) { try await sends.send($0) }.sessionID == "other")
+        #expect(try await requests.start(Self.asked, another: true) { try await sends.send($0) }.sessionID == "other")
         #expect(Set(await sends.ids).count == 2)
-        #expect(await requests.outcome(Self.target) == nil)
+        #expect(await requests.outcome(Self.asked) == nil)
     }
 
     /// `another` is the answer to an unresolved request only: one that has no answer yet keeps its id whatever is asked.
     @Test func startingAnotherNeverDropsAnUnconfirmedRequest() async throws {
         let sends = Sends([.failure(URLError(.timedOut)), try made("s")]), requests = BotChatRequests(folder: folder())
-        await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
-        _ = try await requests.start(Self.target, another: true) { try await sends.send($0) }
+        await #expect(throws: (any Error).self) { try await requests.start(Self.asked) { try await sends.send($0) } }
+        _ = try await requests.start(Self.asked, another: true) { try await sends.send($0) }
         #expect(Set(await sends.ids).count == 1)
     }
 
     @Test func anIDTheHubKnowsForAnotherBotIsGivenUp() async throws {
         let sends = Sends([Self.refusal(409, "bot_chat_conflict"), try made("s")]), requests = BotChatRequests(folder: folder())
-        await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
-        #expect(await requests.outcome(Self.target) == nil)
-        _ = try await requests.start(Self.target) { try await sends.send($0) }
+        await #expect(throws: (any Error).self) { try await requests.start(Self.asked) { try await sends.send($0) } }
+        #expect(await requests.outcome(Self.asked) == nil)
+        _ = try await requests.start(Self.asked) { try await sends.send($0) }
         #expect(Set(await sends.ids).count == 2)
     }
 
     @Test func aRefusedFirstTryLeavesNothingToFinish() async throws {
         for status in [400, 403, 404] {
             let sends = Sends([.failure(APIError(status: status, message: "no")), try made("s")]), requests = BotChatRequests(folder: folder())
-            await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
-            #expect(await requests.outcome(Self.target) == nil, "\(status)")
-            _ = try await requests.start(Self.target) { try await sends.send($0) }
+            await #expect(throws: (any Error).self) { try await requests.start(Self.asked) { try await sends.send($0) } }
+            #expect(await requests.outcome(Self.asked) == nil, "\(status)")
+            _ = try await requests.start(Self.asked) { try await sends.send($0) }
             #expect(Set(await sends.ids).count == 2)
         }
         let conflict = Sends([.failure(APIError(status: 409, message: "unresolved"))]), requests = BotChatRequests(folder: folder())
-        await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await conflict.send($0) } }
-        #expect(await requests.outcome(Self.target) == .unconfirmed, "a conflict that says no more may have a chat behind it")
+        await #expect(throws: (any Error).self) { try await requests.start(Self.asked) { try await conflict.send($0) } }
+        #expect(await requests.outcome(Self.asked) == .unconfirmed, "a conflict that says no more may have a chat behind it")
     }
 
     @Test func anAnswerAboutAnotherBotIsNotOpenedAndStaysToFinish() async throws {
         let wrong = try JSON.decoder.decode(BotChatReceipt.self, from: Data(#"{"machineId":"m1","botId":"b-2","chatId":"c","sessionId":"s"}"#.utf8))
         let sends = Sends([.success(wrong), try made("mine")]), requests = BotChatRequests(folder: folder())
-        await #expect(throws: BotChatError.self) { try await requests.start(Self.target) { try await sends.send($0) } }
-        #expect(try await requests.start(Self.target) { try await sends.send($0) }.sessionID == "mine")
+        await #expect(throws: BotChatError.self) { try await requests.start(Self.asked) { try await sends.send($0) } }
+        #expect(try await requests.start(Self.asked) { try await sends.send($0) }.sessionID == "mine")
         #expect(Set(await sends.ids).count == 1)
     }
 
     @Test func twoTapsAtOnceSendOne() async throws {
         let gate = AsyncStream<Void>.makeStream(), sends = Sends([try made("one")]), requests = BotChatRequests(folder: folder())
         let first = Task {
-            try await requests.start(Self.target) { id in
+            try await requests.start(Self.asked) { id in
                 for await _ in gate.stream { break }
                 return try await sends.send(id)
             }
         }
-        try await wait { do { _ = try await requests.start(Self.target) { _ in throw CancellationError() }; return false } catch { return error is BotChatError } }
+        try await wait { do { _ = try await requests.start(Self.asked) { _ in throw CancellationError() }; return false } catch { return error is BotChatError } }
         gate.continuation.yield()
         #expect(try await first.value.sessionID == "one")
         #expect(await sends.ids.count == 1)
@@ -327,13 +357,13 @@ import PersonaWire
         let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
         hub.on("GET", Self.path, json: Self.list)
         #expect(await model.start(api: hub.client) == nil, "never before the hub said it may")
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         #expect(model.canStart && model.earlier == nil && model.sections?.other.count == 3 && model.hasUnlisted)
 
         hub.on("POST", Self.path) { _ in throw URLError(.networkConnectionLost) }
         #expect(await model.start(api: hub.client) == nil)
         #expect(model.earlier == .unconfirmed && model.workFailure != nil && model.work == nil)
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         #expect(model.earlier == .unconfirmed, "reading the list again keeps it")
 
         hub.on("POST", Self.path, json: #"{"machineId":"m1","botId":"b-1","chatId":"c9","sessionId":"new1"}"#)
@@ -350,7 +380,7 @@ import PersonaWire
     @Test func anUnresolvedStartReadsTheListAndLetsTheUserChoose() async throws {
         let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
         hub.on("GET", Self.path, json: Self.list)
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         hub.on("POST", Self.path) { _ in throw APIError(status: 409, message: "unresolved", fields: ["code": "bot_chat_unresolved"]) }
         #expect(await model.start(api: hub.client) == nil)
         #expect(model.earlier == .unresolved && model.workFailure == BotChatError.unresolved.localizedDescription)
@@ -361,20 +391,56 @@ import PersonaWire
         #expect(Set(ids).count == 2 && model.earlier == nil)
     }
 
+    /// The bot's computer went away after a lost answer: its row and its list are gone, but the hub knows the request, so it
+    /// can be tried again at once. Nothing new may be asked for, and nobody but the user sends it.
+    @Test func anUnconfirmedStartCanBeFinishedWhileTheComputerIsAway() async throws {
+        let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.on("GET", Self.path, json: Self.list)
+        await model.load(Self.target, account: "phone", api: hub.client)
+        hub.on("POST", Self.path) { _ in throw URLError(.networkConnectionLost) }
+        #expect(await model.start(api: hub.client) == nil)
+        let away = APIError(status: 404, message: "agents: unknown source \"bot_orca-1\"", fields: ["code": "not_found"])
+        hub.on("GET", Self.path) { _ in throw away }
+        hub.on("POST", Self.path) { _ in throw away }
+        await model.load(Self.target, account: "phone", api: hub.client)
+        #expect(model.canStart && model.earlier == .unconfirmed && model.sections != nil && hub.sent("POST", Self.path).count == 1)
+        #expect(await model.start(api: hub.client) == nil)
+        #expect(model.canStart && model.earlier == .unconfirmed, "refused now: still not known what the first try made")
+        hub.on("POST", Self.path, json: #"{"machineId":"m1","botId":"b-1","chatId":"c9","sessionId":"new1"}"#)
+        #expect(await model.start(api: hub.client) == SessionKey(machineID: "m1", sessionID: "new1"))
+        #expect(!model.canStart && model.earlier == nil, "settled: a new one waits for the list")
+        let ids = try hub.sent("POST", Self.path).map { try JSONDecoder().decode([String: String].self, from: #require($0.body))["clientId"] }
+        #expect(ids.count == 3 && Set(ids).count == 1)
+    }
+
+    @Test func theSheetOfAnotherAccountKnowsNothingOfTheRequest() async throws {
+        let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.on("GET", Self.path, json: Self.list)
+        await model.load(Self.target, account: "phone", api: hub.client)
+        hub.on("POST", Self.path) { _ in throw URLError(.timedOut) }
+        #expect(await model.start(api: hub.client) == nil)
+        #expect(model.earlier == .unconfirmed)
+        await model.load(Self.target, account: "paired again", api: hub.client)
+        #expect(model.earlier == nil && model.workFailure == nil && model.canStart)
+        await model.load(Self.target, account: "phone", api: hub.client)
+        #expect(model.earlier == .unconfirmed)
+    }
+
     /// The hub's words for these are a developer's; the sheet says them in the user's.
     @Test func aRefusalIsSaidInPlainWords() async throws {
         let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
         hub.on("GET", Self.path, json: Self.list)
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         let words = "agents: the bot's computer did not do it; try again with the same clientId"
-        for (status, code) in [(502, "bot_chat_unavailable"), (404, "bot_chat_unsupported"), (409, "bot_chat_conflict")] {
+        for (status, code) in [(502, "bot_chat_unavailable"), (404, "bot_chat_unsupported"), (409, "bot_chat_conflict"), (404, "not_found"),
+                               (401, "invalid_token"), (403, "forbidden"), (400, "bad_request"), (500, "internal")] {
             hub.on("POST", Self.path) { _ in throw APIError(status: status, message: words, fields: ["code": code]) }
             #expect(await model.start(api: hub.client) == nil)
             let said = try #require(model.workFailure)
             #expect(!said.isEmpty && !said.contains("clientId") && !said.contains("agents:"), "\(code)")
         }
         hub.on("GET", Self.path) { _ in throw APIError(status: 502, message: words, fields: ["code": "bot_chat_unavailable"]) }
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         #expect(model.failure == BotChatError.words(APIError(status: 502, message: words, fields: ["code": "bot_chat_unavailable"])))
         #expect(BotChatError.words(BotChatError.mismatch) == BotChatError.mismatch.localizedDescription)
     }
@@ -382,14 +448,14 @@ import PersonaWire
     @Test func aListThatCannotBeReadAgainStaysButAllowsNothing() async throws {
         let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
         hub.on("GET", Self.path, json: Self.list)
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         hub.on("GET", Self.path) { _ in throw APIError(status: 502, message: "away") }
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         #expect(model.failure != nil && model.sections?.home.count == 1 && !model.canStart)
         #expect(await model.start(api: hub.client) == nil)
         #expect(hub.sent("POST", Self.path).isEmpty)
         hub.on("GET", Self.path, json: Self.list.replacingOccurrences(of: #""canCreate":true,"#, with: ""))
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         #expect(model.failure == nil && !model.canStart, "read-only: chats to switch to, none to start")
     }
 
@@ -402,9 +468,9 @@ import PersonaWire
         }
         hub.on("GET", "/api/v1/agents/sessions/bot_orca-2%3Aendpoint/chats",
                json: #"{"machineId":"m1","botId":"b-2","chats":[{"chatId":"x","sessionId":"x1","title":"Mine"}]}"#)
-        let slow = Task { await model.load(Self.target, api: hub.client) }
+        let slow = Task { await model.load(Self.target, account: "phone", api: hub.client) }
         try await wait { !hub.sent("GET", Self.path).isEmpty }
-        await model.load(Self.other, api: hub.client)
+        await model.load(Self.other, account: "phone", api: hub.client)
         #expect(model.sections?.other.map(\.title) == ["Mine"] && !model.canStart)
         gate.continuation.yield()
         await slow.value
@@ -414,7 +480,7 @@ import PersonaWire
     @Test func aClosedChatIsOpenedByTheHubAndOnlyThatOne() async throws {
         let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
         hub.on("GET", Self.path, json: Self.list)
-        await model.load(Self.target, api: hub.client)
+        await model.load(Self.target, account: "phone", api: hub.client)
         let sections = try #require(model.sections)
         let closed = try #require(sections.closed.last), unavailable = try #require(sections.other.last)
         hub.on("POST", Self.path + "/open", json: #"{"machineId":"m1","botId":"b-1","chatId":"c4","sessionId":"old1"}"#)
