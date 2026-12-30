@@ -105,7 +105,7 @@ extension Interaction {
             return String(localized: "From subagent · \(name)")
         }
         let mark = (agentLabelHint ?? "").isEmpty ? String(localized: "Script") : nil
-        let parts: [String?] = isSessionless ? [mark, sessionlessPlace, machine] : [sessionTitleOverride ?? sessionTitle, machine]
+        let parts: [String?] = isSessionless ? [mark, sessionlessPlace, machine] : [botChatName ?? sessionTitleOverride ?? sessionTitle, machine]
         return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
@@ -443,7 +443,8 @@ extension InteractionPreviewCard {
     var title: String {
         if interaction.heldMessage != nil { return HeldMessage.kicker }
         if interaction.kind == .screen, let d = interaction.screenDialog {
-            return d.commandAsk != nil ? String(localized: "\(agentLabel) Is Waiting for Your Approval") : String(localized: "\(agentLabel) Has a Question")
+            let who = interaction.botName ?? agentLabel
+            return d.commandAsk != nil ? String(localized: "\(who) Is Waiting for Your Approval") : String(localized: "\(who) Has a Question")
         }
         return interaction.title
     }
@@ -749,7 +750,8 @@ extension InteractionPanel {
             return String(localized: "The Agent Has Several Questions")
         }
         if interaction.kind == .screen, let d = interaction.screenDialog {
-            let name = model.session(interaction.sessionKey)?.agentLabel ?? "Claude"
+            let session = model.session(interaction.sessionKey)
+            let name = interaction.botName ?? session?.botName ?? session?.agentLabel ?? "Claude"
             return d.commandAsk != nil ? String(localized: "\(name) Is Waiting for Your Approval") : String(localized: "\(name) Has a Question")
         }
         return interaction.title(session: interaction.namesOnlyEngine ? model.session(interaction.sessionKey) : nil)

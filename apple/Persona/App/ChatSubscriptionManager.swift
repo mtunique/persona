@@ -202,6 +202,7 @@ final class ChatSubscriptionManager {
             return
         }
         clearMissingSessionDetail(key)
+        model.askedFor(key)
         if let revealKey {
             revealToken += 1
             revealChild = ChildReveal(key: revealKey, token: revealToken)
@@ -245,6 +246,7 @@ final class ChatSubscriptionManager {
             revealChild = nil
         }
         clearMissingSessionDetail(target)
+        model.askedFor(target)
         push(target)
         if model.sessionIndex[target] == nil { Task { await self.refreshSessionDetail(target, in: model) } }
     }

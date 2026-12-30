@@ -107,7 +107,8 @@ public struct AppleShellPlacements: Equatable, Sendable {
     public func pinnedAgentHeaderAction(
         canFiles: Bool,
         canRename: Bool,
-        canTerminal: Bool
+        canTerminal: Bool,
+        canBotChats: Bool = false
     ) -> ConversationHeaderPlacement? {
         guard let header else { return nil }
         return header.entries.lazy.filter { $0.visibility == .pinned }
@@ -117,6 +118,7 @@ public struct AppleShellPlacements: Equatable, Sendable {
                 case .files: canFiles
                 case .rename: canRename
                 case .terminal: canTerminal
+                case .botChats: canBotChats
                 case .overview, .newChat, .share, .knowledge, .find, .contextDetails, .runHistory: false
                 }
             }

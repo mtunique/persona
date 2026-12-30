@@ -54,6 +54,7 @@ struct ChatFooterStack<SourceReason: View>: View {
     let returnToCurrentHistory: () -> Void
     let findCardSources: () -> Void
     let openNext: (Session) -> Void
+    let openBotChat: (SessionKey) -> Void
     let requestMode: (String) -> Void
     let openTerminal: () -> Void
     let resumeHere: (() -> Void)?
@@ -141,6 +142,7 @@ struct ChatFooterStack<SourceReason: View>: View {
             takeoverCoordinator: takeoverCoordinator,
             findCardSources: findCardSources,
             openNext: openNext,
+            openBotChat: openBotChat,
             requestMode: requestMode,
             openTerminal: openTerminal,
             resumeHere: resumeHere,
@@ -183,6 +185,7 @@ struct ChatFooterStack<SourceReason: View>: View {
             planOpen: planOpen,
             findCardSources: findCardSources,
             openNext: openNext,
+            openBotChat: openBotChat,
             requestMode: requestMode,
             openTerminal: openTerminal,
             resumeHere: resumeHere,
@@ -278,6 +281,7 @@ private struct ChatMainFooterView<SourceReason: View>: View {
     #endif
     let findCardSources: () -> Void
     let openNext: (Session) -> Void
+    let openBotChat: (SessionKey) -> Void
     let requestMode: (String) -> Void
     let openTerminal: () -> Void
     let resumeHere: (() -> Void)?
@@ -329,6 +333,8 @@ private struct ChatMainFooterView<SourceReason: View>: View {
                 if let answered = model.delegated(for: key).last {
                     DelegatedCard(answer: answered)
                 }
+                // It was its bot's Home Chat until the bot got a new one (#50237).
+                if style == .dev, viewing == nil { BotHomeNotice(key: key, open: openBotChat) }
                 // The last card was answered: one low-key entry to the next conversation that needs you (#4348).
                 if let next = nextNeedsYouSession {
                     NextNeedsYouStrip(title: next.assistant ? (next.title.isEmpty ? model.assistantShownName : next.title) : next.displayTitle(preferTab: model.prefersHerdrTabName(for: next))) {
@@ -661,6 +667,7 @@ extension ChatView {
             },
             findCardSources: findCardSources,
             openNext: openNext,
+            openBotChat: openBotChat,
             requestMode: requestMode,
             openTerminal: openTerminal,
             resumeHere: resumeHere,
@@ -719,6 +726,7 @@ extension ChatView {
             },
             findCardSources: findCardSources,
             openNext: openNext,
+            openBotChat: openBotChat,
             requestMode: requestMode,
             openTerminal: openTerminal,
             resumeHere: resumeHere,

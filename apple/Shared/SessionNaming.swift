@@ -45,6 +45,12 @@ extension Session {
     /// Place components for `ChatView.devSubtitle` (full line and narrow fallback), moving the CLI session title to the
     /// detail line and suppressing duplicate tab labels when `preferTab` promotes the herdr tab name (#13899).
     nonisolated func chatSubtitleParts(machine: String, tabShown: Bool, preferTab: Bool) -> (full: [String], short: [String]) {
+        // A bot's chat (#50237): the title is the bot's name, so the line says which of its chats this is. Its folder is the
+        // bot's own and tells nobody anything.
+        if let chat = botChatName {
+            let computer = machine.isEmpty ? [] : [machine]
+            return ([chat] + computer, [chat])
+        }
         let primaryTab = displayTabName(preferTab: preferTab)
         let detail = displayTitleDetail(preferTab: preferTab)
         let hideTab = tabShown || primaryTab != nil
@@ -66,5 +72,45 @@ extension Session {
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
+    }
+}
+
+/// Which of a bot's chats one is, said beside the bot's name wherever a chat or a question of its is shown (#50237).
+nonisolated enum BotChatName {
+    /// "Home Chat" for the bot's open Home Chat, else the chat's own title; a new one has none yet. One that was Home until
+    /// the bot got another keeps Orca's "Home" or the bot's name as its title, which would read as the current one.
+    static func text(title: String?, home: Bool, bot: String) -> String {
+        if home { return String(localized: "Home Chat") }
+        let own = (title ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if own.isEmpty { return String(localized: "New Chat [Bot Chat Name]") }
+        return own == bot || own == "Home" ? String(localized: "Earlier Home Chat") : own
+    }
+}
+
+extension Session {
+    /// The name of the bot whose chat this is; nil for every other session.
+    nonisolated var botName: String? { bot.flatMap { $0.name.isEmpty ? nil : $0.name } }
+
+    /// Which of its bot's chats this is; nil for every other session.
+    nonisolated var botChatName: String? {
+        guard let bot, let name = botName else { return nil }
+        return BotChatName.text(title: title, home: bot.home, bot: name)
+    }
+}
+
+extension Interaction {
+    /// The bot that asks; nil on every other card and from an older hub.
+    nonisolated var botName: String? { bot.flatMap { $0.name.isEmpty ? nil : $0.name } }
+
+    /// Which of the bot's chats asks.
+    nonisolated var botChatName: String? {
+        guard let bot, let name = botName else { return nil }
+        return BotChatName.text(title: sessionTitle, home: bot.home, bot: name)
+    }
+
+    /// "Question in Paint", under a bot's question or approval in a list.
+    nonisolated var botPlace: String? {
+        guard let chat = botChatName else { return nil }
+        return kind == .permission || kind == .plan ? String(localized: "Approval in \(chat)") : String(localized: "Question in \(chat)")
     }
 }

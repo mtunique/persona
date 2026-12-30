@@ -677,6 +677,7 @@ struct ShellNeedsYou: View {
     }
 
     private func agentName(_ ix: Interaction) -> String {
+        if let bot = ix.botName { return bot }
         if let t = ix.sessionTitle, !t.isEmpty { return t }
         return ix.cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Agent"
     }

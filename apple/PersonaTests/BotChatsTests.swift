@@ -1,0 +1,443 @@
+import Foundation
+import Testing
+@testable import Persona
+import PersonaWire
+
+/// The chats of an Orca bot (#50237): the questions its row lists and where each opens, the order of the Bots page, the
+/// list the sheet shows, and starting a chat exactly once. Every id and word here is made up.
+@MainActor struct BotChatsTests {
+    private static let row = "bot_orca-1:endpoint"
+    private static let path = "/api/v1/agents/sessions/bot_orca-1%3Aendpoint/chats"
+    private static let bot = BotAddress(group: "", machine: "m1", bot: "b-1")!
+    private static let target = BotChatTarget(row: BotRowID(rawValue: row), address: bot)
+    private static let other = BotChatTarget(row: BotRowID(rawValue: "bot_orca-2:endpoint"), address: BotAddress(group: "", machine: "m1", bot: "b-2")!)
+
+    /// The server's own example (#50238).
+    private static let waiting = """
+    {"botId":"b-1","machineId":"m1","machineName":"Studio","sessionId":"home1","agent":"claude","status":"needs_you","needsYou":2,"openItems":2,
+     "ask":"Choose a color?","chatsAvailable":true,"waiting":[{"id":"q1","sessionId":"side1","chatTitle":"Paint","ask":"Choose a color?"},
+     {"id":"q2","sessionId":"old1","chatTitle":"Sketch","ask":"Proceed?","closed":true}]}
+    """
+
+    private static func json(_ bot: String?, id: String = row, title: String = "Helper", rank: Int64 = 100, unread: Int = 0) -> String {
+        #"{"id":"\#(id)","source":"s","sessionKey":"endpoint","provider":"\#(bot == nil ? "muse" : "bot")","title":"\#(title)","canSend":true,"#
+            + #""unreadCount":\#(unread),"rankTimeMs":\#(rank)\#(bot.map { #","bot":"# + $0 } ?? "")}"#
+    }
+
+    private func session(_ bot: String?, id: String = row, title: String = "Helper", rank: Int64 = 100, unread: Int = 0) throws -> PersonalAgentSession {
+        try JSON.decoder.decode(PersonalAgentSession.self, from: Data(Self.json(bot, id: id, title: title, rank: rank, unread: unread).utf8))
+    }
+
+    private func folder() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: "bot-chats-" + UUID().uuidString, directoryHint: .isDirectory)
+    }
+
+    private func wait(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while await !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await condition())
+    }
+
+    // MARK: The questions on a bot's row
+
+    @Test func everyQuestionOpensTheChatThatAsksIt() throws {
+        let s = try session(Self.waiting)
+        let bot = try #require(s.bot)
+        #expect(bot.waits && bot.chatsAvailable && bot.botId == BotID(rawValue: "b-1") && bot.machineName == "Studio")
+        #expect(bot.waiting.map(\.id.rawValue) == ["q1", "q2"], "as the server orders them")
+        #expect(bot.waiting.map { s.chat(asking: $0, group: "work") } == [
+            SessionKey(group: "work", machineID: "m1", sessionID: "side1"), SessionKey(group: "work", machineID: "m1", sessionID: "old1"),
+        ])
+        #expect(bot.waiting.map(\.closed) == [false, true])
+        #expect(s.botChat(group: "work") == SessionKey(group: "work", machineID: "m1", sessionID: "home1"), "the row itself still opens Home")
+        #expect(s.botChatTarget(group: "") == Self.target)
+        #expect(bot.line(preview: "Done") == StateName.needsYou.text, "the questions stand under the row, not in its line too")
+    }
+
+    @Test func aQuestionPersonaCannotOpenNeverOpensHome() throws {
+        let s = try session(#"{"botId":"b-1","machineId":"m1","sessionId":"home1","status":"needs_you","needsYou":1,"waiting":[{"id":"q","ask":"Which one?"},{"id":"r","sessionId":" ","terminalOnly":true}]}"#)
+        let questions = try #require(s.bot?.waiting)
+        #expect(questions.count == 2)
+        for q in questions { #expect(s.chat(asking: q, group: "") == nil) }
+        #expect(questions.map(\.terminalOnly) == [false, true])
+    }
+
+    @Test func anOddQuestionNeverCostsTheOthers() throws {
+        let s = try session(#"{"machineId":"m1","status":"needs_you","waiting":[7,{"ask":"no id"},{"id":"a","sessionId":3,"ask":["x"],"closed":"yes"},{"id":"a","sessionId":"twice"},{"id":"b","sessionId":"s","ask":"One\n  line"}]}"#)
+        let questions = try #require(s.bot?.waiting)
+        #expect(questions.map(\.id.rawValue) == ["a", "b"])
+        #expect(questions[0].sessionId == nil && questions[0].ask == nil && !questions[0].closed)
+        #expect(questions[1].ask == "One line")
+        for odd in ["3", "{}", "null", #""q""#] {
+            #expect(try session(#"{"machineId":"m1","status":"idle","waiting":\#(odd)}"#).bot?.waiting.isEmpty == true, "\(odd)")
+        }
+    }
+
+    /// An older hub sends none of it: the row says and opens what it did.
+    @Test func anOlderHubsRowIsAsItWas() throws {
+        let s = try session(#"{"machineId":"m1","sessionId":"home1","status":"needs_you","needsYou":1,"ask":"Merge it?"}"#)
+        let bot = try #require(s.bot)
+        #expect(bot.waiting.isEmpty && !bot.chatsAvailable && bot.botId == nil)
+        #expect(bot.line(preview: nil) == "Merge it?" && s.botChatTarget(group: "") == nil && s.botAddress(group: "") == nil)
+        #expect(s.botChat(group: "") == SessionKey(machineID: "m1", sessionID: "home1"))
+        #expect(try session(#"{"botId":"b-1","machineId":"m1","status":"idle"}"#).botChatTarget(group: "") == nil, "its chats are not listed")
+    }
+
+    @Test func aSavedRowReadsBack() throws {
+        let s = try session(Self.waiting)
+        #expect(try JSONDecoder().decode(PersonalAgentSession.self, from: JSONEncoder().encode(s)) == s)
+    }
+
+    @Test func onlyBotsThatShareANameSayTheirComputer() throws {
+        func bot(_ machine: String, _ name: String?) -> String {
+            #"{"botId":"b-1","machineId":"\#(machine)"\#(name.map { #","machineName":"\#($0)""# } ?? ""),"status":"idle"}"#
+        }
+        let rows = [try session(bot("m1", "Studio"), id: "1", title: "Helper"), try session(bot("m2", "Laptop"), id: "2", title: "helper"),
+                    try session(bot("m3", nil), id: "3", title: "Helper"), try session(bot("m1", "Studio"), id: "4", title: "Nightly"),
+                    try session(nil, id: "5", title: "Nightly")]
+        #expect(rows.botComputers() == ["1": "Studio", "2": "Laptop", "3": "m3"])
+        #expect(Array(rows.prefix(1)).botComputers().isEmpty)
+        #expect([rows[0], try session(bot("m1", "Studio"), id: "6", title: "Helper")].botComputers().isEmpty, "one computer tells nothing apart")
+    }
+
+    // MARK: Order, filter and count
+
+    private func prefs(_ change: (inout PersonalAgentPrefs) -> Void = { _ in }) -> PersonalAgentPrefs {
+        var p = PersonalAgentPrefs()
+        change(&p)
+        return p
+    }
+
+    @Test func botsThatWaitComeFirstThenPinsThenTheRest() throws {
+        let asks = #"{"machineId":"m1","status":"needs_you","needsYou":1}"#, rests = #"{"machineId":"m1","status":"idle"}"#
+        let list = [try session(rests, id: "new", rank: 900), try session(asks, id: "asks-old", rank: 100), try session(rests, id: "pin", rank: 50),
+                    try session(asks, id: "asks-pin", rank: 10), try session(asks, id: "asks-b", rank: 200), try session(asks, id: "asks-a", rank: 200),
+                    try session(nil, id: "plain", rank: 800, unread: 4)]
+        let p = prefs { $0.pins = ["pin", "asks-pin"]; $0.view.group = "none" }
+        let groups = PersonalAgentArrange.arrange(list, prefs: p)
+        #expect(groups.map(\.id) == ["waiting", "pinned", "all"])
+        #expect(groups.map { $0.sessions.map(\.id) } == [["asks-pin", "asks-a", "asks-b", "asks-old"], ["pin"], ["new", "plain"]])
+        #expect(groups[0].label == StateName.needsYou.text)
+    }
+
+    /// Whatever the view, in whatever order the rows come: the same bots stand first in the same order, no row is lost or
+    /// drawn twice, and the filter shows exactly the bots the count counts.
+    @Test func theOrderHoldsForAnyArrivalAndView() throws {
+        var random = SystemRandomNumberGenerator()
+        let states = ["needs_you", "working", "paused", "idle", "unavailable", "on_holiday"]
+        for _ in 0 ..< 60 {
+            let list = try (0 ..< 12).map { i in
+                let state = states.randomElement(using: &random)!
+                return try session(i % 5 == 4 ? nil : #"{"machineId":"m1","status":"\#(state)","needsYou":\#(Int.random(in: 0 ... 2, using: &random))}"#,
+                                   id: "r\(i)", rank: Int64.random(in: 1 ... 3, using: &random), unread: Int.random(in: 0 ... 1, using: &random))
+            }
+            for group in ["none", "provider", "date"] {
+                for sort in ["updated", "unread", "name"] {
+                    let p = prefs { $0.pins = ["r3", "r7"]; $0.view.group = group; $0.view.sort = sort; $0.sections = [.init(id: "w", name: "Work")]; $0.assign = ["r1": "w"] }
+                    let first = PersonalAgentArrange.arrange(list, prefs: p), again = PersonalAgentArrange.arrange(list.shuffled(using: &random), prefs: p)
+                    #expect(first.map(\.id) == again.map(\.id))
+                    #expect(first.first { $0.id == "waiting" }?.sessions.map(\.id) == again.first { $0.id == "waiting" }?.sessions.map(\.id))
+                    #expect(first.flatMap(\.sessions).map(\.id).sorted() == list.map(\.id).sorted(), "each row once")
+                    let waits = Set(list.filter { $0.bot?.status == .needsYou }.map(\.id))
+                    #expect(Set((first.first { $0.id == "waiting" }?.sessions ?? []).map(\.id)) == waits)
+                    var filtered = p
+                    filtered.view.show = AgentShow.needsYou.rawValue
+                    #expect(Set(PersonalAgentArrange.arrange(list, prefs: filtered).flatMap(\.sessions).map(\.id)) == waits, "waiting is not unread")
+                }
+            }
+        }
+    }
+
+    // MARK: The list of chats
+
+    private static let list = """
+    {"machineId":"m1","botId":"b-1","canCreate":true,"chats":[
+      {"chatId":"c1","sessionId":"home1","title":"Home","home":true,"lastActiveMs":456},{"chatId":"c5","sessionId":"side2","title":"Newer","lastActiveMs":300},
+      {"chatId":"c2","sessionId":"side1","title":"Paint","lastActiveMs":123},{"chatId":"c6","closed":true,"automatic":true,"lastActiveMs":9},
+      {"chatId":"c3","sessionId":"run1","automatic":true},{"chatId":"c4","title":"Sketch","closed":true,"canOpen":true},{"chatId":"c7"}]}
+    """
+
+    private func decoded(_ json: String) throws -> BotChatList { try JSON.decoder.decode(BotChatList.self, from: Data(json.utf8)) }
+
+    @Test func chatsStandInTheirOwnSectionsInTheHubsOrder() throws {
+        let sections = try decoded(Self.list).checked(for: Self.target).sections
+        #expect(sections.home.map(\.id.rawValue) == ["c1"])
+        #expect(sections.other.map(\.id.rawValue) == ["c5", "c2", "c7"])
+        #expect(sections.automatic.map(\.id.rawValue) == ["c3"])
+        #expect(sections.closed.map(\.id.rawValue) == ["c6", "c4"], "a closed run is closed first")
+        #expect(sections.other.map(\.way) == [.session(SessionID("side2")), .session(SessionID("side1")), .unlisted], "open, and in no list yet: neither opened nor given up")
+        #expect(sections.closed.map(\.way) == [.unavailable, .open])
+    }
+
+    @Test func aListForAnotherBotOrComputerIsRefused() throws {
+        for json in [#"{"machineId":"m2","botId":"b-1","chats":[]}"#, #"{"machineId":"m1","botId":"b-2","chats":[]}"#] {
+            let list = try decoded(json)
+            #expect(throws: BotChatError.self) { try list.checked(for: Self.target) }
+        }
+        let odd = try decoded(#"{"machineId":"m1","botId":"b-1","canCreate":"yes","chats":[3,{"title":"no id"},{"chatId":""},{"chatId":"a","home":1},{"chatId":"a"}]}"#)
+        #expect(odd.chats.map(\.id.rawValue) == ["a"] && !odd.canCreate && !odd.chats[0].home)
+    }
+
+    @Test func aReceiptOpensOnlyWhatWasAskedFor() throws {
+        func receipt(_ machine: String = "m1", _ bot: String = "b-1", _ chat: String = "c4", _ session: String = "old1") throws -> BotChatReceipt {
+            try JSON.decoder.decode(BotChatReceipt.self, from: Data(#"{"machineId":"\#(machine)","botId":"\#(bot)","chatId":"\#(chat)","sessionId":"\#(session)"}"#.utf8))
+        }
+        let chat = BotChatID(rawValue: "c4")
+        #expect(try receipt().destination(for: Self.target, opening: chat) == SessionKey(machineID: "m1", sessionID: "old1"))
+        #expect(try receipt().destination(for: Self.target) == SessionKey(machineID: "m1", sessionID: "old1"))
+        for wrong in [try receipt("m2"), try receipt("m1", "b-2"), try receipt("m1", "b-1", "c9"), try receipt("m1", "b-1", "c4", "")] {
+            #expect(throws: BotChatError.self) { try wrong.destination(for: Self.target, opening: chat) }
+        }
+    }
+
+    // MARK: One new chat per request
+
+    /// What the hub would see: every id it was sent, and what it answers with.
+    private actor Sends {
+        private(set) var ids: [UUID] = []
+        var answers: [Result<BotChatReceipt, any Error>]
+        init(_ answers: [Result<BotChatReceipt, any Error>]) { self.answers = answers }
+        func send(_ id: UUID) throws -> BotChatReceipt {
+            ids.append(id)
+            return try answers.removeFirst().get()
+        }
+    }
+
+    private func made(_ session: String) throws -> Result<BotChatReceipt, any Error> {
+        .success(try JSON.decoder.decode(BotChatReceipt.self, from: Data(#"{"machineId":"m1","botId":"b-1","chatId":"c-\#(session)","sessionId":"\#(session)"}"#.utf8)))
+    }
+
+    @Test func aLostAnswerIsAskedForAgainWithTheSameID() async throws {
+        let folder = folder(), sends = Sends([.failure(URLError(.networkConnectionLost)), .failure(APIError(status: 502, message: "away")),
+                                              .failure(APIError(status: 404, message: "unknown")), try made("new1"), try made("new2")])
+        var requests = BotChatRequests(folder: folder)
+        for _ in 0 ..< 2 {
+            await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
+            #expect(await requests.outcome(Self.target) == .unconfirmed)
+        }
+        #expect(await requests.outcome(Self.other) == nil, "another bot has nothing to finish")
+        // The app was closed meanwhile; and a refusal now says nothing about the first two tries.
+        requests = BotChatRequests(folder: folder)
+        #expect(await requests.outcome(Self.target) == .unconfirmed)
+        await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
+        #expect(await requests.outcome(Self.target) == .unconfirmed)
+        #expect(try await requests.start(Self.target) { try await sends.send($0) } == SessionKey(machineID: "m1", sessionID: "new1"))
+        #expect(await requests.outcome(Self.target) == nil)
+        // Confirmed: Orca starts another chat for an id once that chat has a message, so the next one gets its own.
+        #expect(try await requests.start(Self.target) { try await sends.send($0) } == SessionKey(machineID: "m1", sessionID: "new2"))
+        let ids = await sends.ids
+        #expect(Set(ids.prefix(4)).count == 1 && ids.count == 5 && ids[4] != ids[0])
+        #expect(await BotChatRequests(folder: folder).outcome(Self.target) == nil)
+    }
+
+    private static func refusal(_ status: Int, _ code: String) -> Result<BotChatReceipt, any Error> {
+        .failure(APIError(status: status, message: "no", fields: ["code": code]))
+    }
+
+    /// The hub made the request once and cannot say which chat it became. The same id would only hear that again, and a new
+    /// one could make a second chat, so nothing is sent until the user, with the chats in sight, asks for another.
+    @Test func anUnresolvedRequestIsNeverSentAgainByItself() async throws {
+        let folder = folder(), sends = Sends([Self.refusal(409, "bot_chat_unresolved"), try made("other")])
+        var requests = BotChatRequests(folder: folder)
+        await #expect(throws: BotChatError.unresolved) { try await requests.start(Self.target) { try await sends.send($0) } }
+        requests = BotChatRequests(folder: folder)
+        #expect(await requests.outcome(Self.target) == .unresolved, "after a restart too")
+        for _ in 0 ..< 2 { await #expect(throws: BotChatError.unresolved) { try await requests.start(Self.target) { try await sends.send($0) } } }
+        #expect(await sends.ids.count == 1)
+        #expect(try await requests.start(Self.target, another: true) { try await sends.send($0) }.sessionID == "other")
+        #expect(Set(await sends.ids).count == 2)
+        #expect(await requests.outcome(Self.target) == nil)
+    }
+
+    /// `another` is the answer to an unresolved request only: one that has no answer yet keeps its id whatever is asked.
+    @Test func startingAnotherNeverDropsAnUnconfirmedRequest() async throws {
+        let sends = Sends([.failure(URLError(.timedOut)), try made("s")]), requests = BotChatRequests(folder: folder())
+        await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
+        _ = try await requests.start(Self.target, another: true) { try await sends.send($0) }
+        #expect(Set(await sends.ids).count == 1)
+    }
+
+    @Test func anIDTheHubKnowsForAnotherBotIsGivenUp() async throws {
+        let sends = Sends([Self.refusal(409, "bot_chat_conflict"), try made("s")]), requests = BotChatRequests(folder: folder())
+        await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
+        #expect(await requests.outcome(Self.target) == nil)
+        _ = try await requests.start(Self.target) { try await sends.send($0) }
+        #expect(Set(await sends.ids).count == 2)
+    }
+
+    @Test func aRefusedFirstTryLeavesNothingToFinish() async throws {
+        for status in [400, 403, 404] {
+            let sends = Sends([.failure(APIError(status: status, message: "no")), try made("s")]), requests = BotChatRequests(folder: folder())
+            await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await sends.send($0) } }
+            #expect(await requests.outcome(Self.target) == nil, "\(status)")
+            _ = try await requests.start(Self.target) { try await sends.send($0) }
+            #expect(Set(await sends.ids).count == 2)
+        }
+        let conflict = Sends([.failure(APIError(status: 409, message: "unresolved"))]), requests = BotChatRequests(folder: folder())
+        await #expect(throws: (any Error).self) { try await requests.start(Self.target) { try await conflict.send($0) } }
+        #expect(await requests.outcome(Self.target) == .unconfirmed, "a conflict that says no more may have a chat behind it")
+    }
+
+    @Test func anAnswerAboutAnotherBotIsNotOpenedAndStaysToFinish() async throws {
+        let wrong = try JSON.decoder.decode(BotChatReceipt.self, from: Data(#"{"machineId":"m1","botId":"b-2","chatId":"c","sessionId":"s"}"#.utf8))
+        let sends = Sends([.success(wrong), try made("mine")]), requests = BotChatRequests(folder: folder())
+        await #expect(throws: BotChatError.self) { try await requests.start(Self.target) { try await sends.send($0) } }
+        #expect(try await requests.start(Self.target) { try await sends.send($0) }.sessionID == "mine")
+        #expect(Set(await sends.ids).count == 1)
+    }
+
+    @Test func twoTapsAtOnceSendOne() async throws {
+        let gate = AsyncStream<Void>.makeStream(), sends = Sends([try made("one")]), requests = BotChatRequests(folder: folder())
+        let first = Task {
+            try await requests.start(Self.target) { id in
+                for await _ in gate.stream { break }
+                return try await sends.send(id)
+            }
+        }
+        try await wait { do { _ = try await requests.start(Self.target) { _ in throw CancellationError() }; return false } catch { return error is BotChatError } }
+        gate.continuation.yield()
+        #expect(try await first.value.sessionID == "one")
+        #expect(await sends.ids.count == 1)
+    }
+
+    // MARK: The sheet
+
+    @Test func theSheetStartsAndRetriesWithOneID() async throws {
+        let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.on("GET", Self.path, json: Self.list)
+        #expect(await model.start(api: hub.client) == nil, "never before the hub said it may")
+        await model.load(Self.target, api: hub.client)
+        #expect(model.canStart && model.earlier == nil && model.sections?.other.count == 3 && model.hasUnlisted)
+
+        hub.on("POST", Self.path) { _ in throw URLError(.networkConnectionLost) }
+        #expect(await model.start(api: hub.client) == nil)
+        #expect(model.earlier == .unconfirmed && model.workFailure != nil && model.work == nil)
+        await model.load(Self.target, api: hub.client)
+        #expect(model.earlier == .unconfirmed, "reading the list again keeps it")
+
+        hub.on("POST", Self.path, json: #"{"machineId":"m1","botId":"b-1","chatId":"c9","sessionId":"new1"}"#)
+        #expect(await model.start(api: hub.client) == SessionKey(machineID: "m1", sessionID: "new1"))
+        #expect(model.earlier == nil && model.workFailure == nil)
+        let bodies = try hub.sent("POST", Self.path).map { try JSONDecoder().decode([String: String].self, from: #require($0.body)) }
+        #expect(bodies.count == 2 && bodies[0] == bodies[1])
+        #expect(bodies[0]["machineId"] == "m1" && bodies[0]["botId"] == "b-1" && Set(bodies[0].keys) == ["machineId", "botId", "clientId"])
+        #expect(bodies[0]["clientId"].map { $0 == $0.lowercased() && UUID(uuidString: $0) != nil } == true)
+    }
+
+    /// The first answer that cannot tell reads the list again and says so; the next tap, on a button that now says it starts
+    /// another, is the user's own.
+    @Test func anUnresolvedStartReadsTheListAndLetsTheUserChoose() async throws {
+        let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.on("GET", Self.path, json: Self.list)
+        await model.load(Self.target, api: hub.client)
+        hub.on("POST", Self.path) { _ in throw APIError(status: 409, message: "unresolved", fields: ["code": "bot_chat_unresolved"]) }
+        #expect(await model.start(api: hub.client) == nil)
+        #expect(model.earlier == .unresolved && model.workFailure == BotChatError.unresolved.localizedDescription)
+        #expect(hub.sent("GET", Self.path).count == 2 && hub.sent("POST", Self.path).count == 1)
+        hub.on("POST", Self.path, json: #"{"machineId":"m1","botId":"b-1","chatId":"c9","sessionId":"new1"}"#)
+        #expect(await model.start(api: hub.client) == SessionKey(machineID: "m1", sessionID: "new1"))
+        let ids = try hub.sent("POST", Self.path).map { try JSONDecoder().decode([String: String].self, from: #require($0.body))["clientId"] }
+        #expect(Set(ids).count == 2 && model.earlier == nil)
+    }
+
+    @Test func aListThatCannotBeReadAgainStaysButAllowsNothing() async throws {
+        let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.on("GET", Self.path, json: Self.list)
+        await model.load(Self.target, api: hub.client)
+        hub.on("GET", Self.path) { _ in throw APIError(status: 502, message: "away") }
+        await model.load(Self.target, api: hub.client)
+        #expect(model.failure != nil && model.sections?.home.count == 1 && !model.canStart)
+        #expect(await model.start(api: hub.client) == nil)
+        #expect(hub.sent("POST", Self.path).isEmpty)
+        hub.on("GET", Self.path, json: Self.list.replacingOccurrences(of: #""canCreate":true,"#, with: ""))
+        await model.load(Self.target, api: hub.client)
+        #expect(model.failure == nil && !model.canStart, "read-only: chats to switch to, none to start")
+    }
+
+    /// The sheet moved on to another bot while the first one's answer was on its way.
+    @Test func aLateAnswerForTheBotBeforeIsDropped() async throws {
+        let hub = FakeHub(), gate = AsyncStream<Void>.makeStream(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.onAsync("GET", Self.path) { _ in
+            for await _ in gate.stream { break }
+            return Data(Self.list.utf8)
+        }
+        hub.on("GET", "/api/v1/agents/sessions/bot_orca-2%3Aendpoint/chats",
+               json: #"{"machineId":"m1","botId":"b-2","chats":[{"chatId":"x","sessionId":"x1","title":"Mine"}]}"#)
+        let slow = Task { await model.load(Self.target, api: hub.client) }
+        try await wait { !hub.sent("GET", Self.path).isEmpty }
+        await model.load(Self.other, api: hub.client)
+        #expect(model.sections?.other.map(\.title) == ["Mine"] && !model.canStart)
+        gate.continuation.yield()
+        await slow.value
+        #expect(model.target == Self.other && model.sections?.other.map(\.title) == ["Mine"] && !model.canStart && !model.loading)
+    }
+
+    @Test func aClosedChatIsOpenedByTheHubAndOnlyThatOne() async throws {
+        let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.on("GET", Self.path, json: Self.list)
+        await model.load(Self.target, api: hub.client)
+        let sections = try #require(model.sections)
+        let closed = try #require(sections.closed.last), unavailable = try #require(sections.other.last)
+        hub.on("POST", Self.path + "/open", json: #"{"machineId":"m1","botId":"b-1","chatId":"c4","sessionId":"old1"}"#)
+        #expect(await model.open(closed, api: hub.client) == SessionKey(machineID: "m1", sessionID: "old1"))
+        let body = try JSONDecoder().decode([String: String].self, from: #require(hub.sent("POST", Self.path + "/open").first?.body))
+        #expect(body == ["machineId": "m1", "botId": "b-1", "chatId": "c4"])
+        hub.on("POST", Self.path + "/open", json: #"{"machineId":"m1","botId":"b-1","chatId":"c5","sessionId":"side2"}"#)
+        #expect(await model.open(closed, api: hub.client) == nil)
+        #expect(model.workFailure == BotChatError.mismatch.localizedDescription)
+        #expect(await model.open(unavailable, api: hub.client) == nil)
+        #expect(await model.open(try #require(sections.home.first), api: hub.client) == SessionKey(machineID: "m1", sessionID: "home1"))
+        #expect(hub.sent("POST", Self.path + "/open").count == 2, "a chat with a session needs no request")
+    }
+
+    // MARK: The bot of a chat's page
+
+    @Test func aPageFindsItsBotByComputerAndIDAndFollowsOnlyIt() async throws {
+        let hub = FakeHub(), sync = PersonalAgentSync(), directory = BotDirectory(sync: sync)
+        let twin = #"{"botId":"b-1","machineId":"m2","sessionId":"home2","status":"idle"}"#
+        func answer(home: String) {
+            hub.on("GET", "/api/v1/agents/sessions", json: "{\"sessions\":[" + Self.json(twin, id: "twin") + ","
+                + Self.json(Self.waiting.replacingOccurrences(of: "home1", with: home)) + "]}")
+        }
+        answer(home: "home1")
+        let follow = Task { await directory.follow(Self.bot, api: hub.client) }
+        defer { follow.cancel() }
+        try await wait { directory.row(Self.bot) != nil }
+        #expect(directory.target(Self.bot) == Self.target)
+        let other = try #require(BotAddress(group: "", machine: "m2", bot: "b-1"))
+        #expect(directory.row(other)?.id == "twin" && directory.target(other) == nil, "same id on another computer: another bot, and no list of chats")
+        #expect(directory.row(BotAddress(group: "work", machine: "m1", bot: "b-1")) == nil && directory.row(nil) == nil)
+
+        answer(home: "home1b")
+        let reads = hub.sent("GET", "/api/v1/agents/sessions").count
+        sync.received(["twin"])
+        sync.received([Self.row])
+        try await wait { directory.row(Self.bot)?.bot?.sessionId == "home1b" }
+        #expect(hub.sent("GET", "/api/v1/agents/sessions").count == reads + 1)
+
+        hub.on("GET", "/api/v1/agents/sessions") { _ in throw APIError(status: 502, message: "away") }
+        await directory.read(Self.bot, api: hub.client)
+        #expect(directory.target(Self.bot) == Self.target, "out of reach, what was known stays")
+        hub.on("GET", "/api/v1/agents/sessions", json: #"{"sessions":[]}"#)
+        await directory.read(Self.bot, api: hub.client)
+        #expect(directory.row(Self.bot) == nil && directory.target(Self.bot) == nil)
+    }
+
+    @Test func onlyAChatThatWasHomeHereSaysThatHomeMovedOn() async throws {
+        let folder = folder(), homes = BotHomes(folder: folder), old = SessionKey(machineID: "m1", sessionID: "home1"), new = SessionKey(machineID: "m1", sessionID: "home2")
+        await homes.load()
+        #expect(!homes.moved(old, of: Self.bot, home: false), "an ordinary chat of the bot's")
+        homes.opened(old, of: Self.bot)
+        #expect(!homes.moved(old, of: Self.bot, home: true) && homes.moved(old, of: Self.bot, home: false))
+        #expect(!homes.moved(old, of: Self.other.address, home: false) && !homes.moved(new, of: Self.bot, home: false))
+        // The app was closed on it; the notice is there when it comes back.
+        await CacheWrites.drain()
+        let later = BotHomes(folder: folder)
+        await later.load()
+        #expect(later.moved(old, of: Self.bot, home: false))
+        later.stay(Self.bot)
+        #expect(!later.moved(old, of: Self.bot, home: false), "the user went on here")
+        homes.opened(new, of: Self.bot)
+        #expect(!homes.moved(old, of: Self.bot, home: false) && homes.moved(new, of: Self.bot, home: false), "seen in the new one: the old is one of its other chats")
+    }
+}

@@ -39,6 +39,7 @@ struct AgentsList: View {
     var showsPersonalEntry: Bool
     /// How many personal agent conversations there are, for their group's heading (nil while unknown).
     var personalCount: Int?
+    var personalWaiting = 0
     /// Open Home Chats of bots that currently have a visible row in Bots (#42034).
     var listedBotChats: Set<SessionKey> = []
     var refreshPersonalEntry: (() async -> Void)? = nil
@@ -619,7 +620,7 @@ struct AgentsList: View {
                 // over the whole list (not a quick filter's or a search's results, which it is not one of).
                 if shell != nil, showsPersonalEntry, quick == .all, query.isEmpty {
                     Section {
-                        AgentsPersonalHeading(count: personalCount) { openFromList(PersonalAgentsRoute()) }
+                        AgentsPersonalHeading(count: personalCount, waiting: personalWaiting) { openFromList(PersonalAgentsRoute()) }
                             .modifier(ButtonRowInsets(edges: Self.hostHeadingInsets))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -1236,6 +1237,7 @@ struct AgentsList: View {
     /// this is the same as pushing it.
     func openFromList(_ value: some Hashable) {
         openedWorkspace = nil
+        if let key = value as? SessionKey { model.askedFor(key) }
         #if os(iOS)
         if let unified {
             // The page beside the one sidebar (#8359, #8603): its root replaced, not pushed. A space at the root is index -1 (`openSpace`).
