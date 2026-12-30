@@ -878,6 +878,104 @@ test('Sidebar-only pushes leave the active page, route gates and modules availab
   assert.deepEqual(opened, ['persona']);
 });
 
+test('PhoneMoreOverlay keeps put-away review_center reachable once across separate and merged modes while honoring omission and module gates', () => {
+  const model = makeMockClient(() => ({}));
+  model.connected = true;
+  model.demo = false;
+  model.features = [
+    'modules',
+    'module.mail',
+    'module.recording',
+    'module.external-review',
+    'navigation_sidebar_visibility_v1',
+    'navigation_sidebar_visibility_v2'
+  ];
+  function method(source, name) {
+    const start = source.indexOf(`${name}(`);
+    assert.ok(start >= 0, name);
+    return source.slice(start, source.indexOf('\n  }', start) + 4);
+  }
+  const index = readEts('pages/Index.ets');
+  const methods = [
+    method(index, 'gateSpaces'),
+    method(index, 'arrangedSpaces'),
+    method(index, 'phoneMoreSpaces'),
+    method(readEts('components/PhoneMoreOverlay.ets'), 'destinationKeys')
+  ];
+  const Shell = new Function(
+    'Wire', 'parseHiddenHubPages', 'arrangeHarmonyNavigationPages', 'readSidebarPages', 'readSidebarOmitted',
+    'return ' + stripTypeScriptTypes(`class Shell { ${methods.join('\n')} }`)
+  )(Wire, hubModules.parseHiddenHubPages, sidebarNav.arrangeHarmonyNavigationPages, sidebarNav.readSidebarPages, sidebarNav.readSidebarOmitted);
+
+  let merged = false;
+  const shell = Object.assign(new Shell(), {
+    model, wide: () => false, mergedPhone: () => merged, applications: { visible: true }
+  });
+
+  // Positive: review-center & routines stowed into More (pages.hidden), both with empty and populated sidebar_enabled.
+  for (const sidebarEnabled of [[], ['review-center', 'routines']]) {
+    model.applyNavigationConfig({
+      pages: { order: [], shown: [], hidden: ['review-center', 'routines'] },
+      sidebar_enabled: sidebarEnabled,
+      sidebar_omitted: []
+    });
+    assert.equal(model.isExternalReviewModuleAllowed(), true);
+    for (const isMerged of [false, true]) {
+      merged = isMerged;
+      assert.deepEqual(shell.arrangedSpaces('drawer'), []);
+      shell.spaces = shell.phoneMoreSpaces();
+      const keys = shell.destinationKeys();
+      assert.ok(keys.includes('schedules'), `expected schedules in ${isMerged ? 'merged' : 'separate'} More`);
+      assert.equal(
+        keys.filter(k => k === 'review_center').length,
+        1,
+        `expected put-away review_center once in ${isMerged ? 'merged' : 'separate'} More (enabled=${JSON.stringify(sidebarEnabled)})`
+      );
+      // Even if review_center is already present in spaces, destinationKeys never duplicates it.
+      shell.spaces = [...shell.phoneMoreSpaces(), 'review_center'];
+      assert.equal(shell.destinationKeys().filter(k => k === 'review_center').length, 1);
+    }
+  }
+
+  // Negative 1: explicit sidebar_omitted removes review_center even when module is allowed and enabled.
+  model.event(JSON.stringify({
+    type: 'navigation',
+    pages: { order: [], shown: [], hidden: ['review-center', 'routines'] },
+    sidebar_enabled: ['review-center', 'routines'],
+    sidebar_omitted: ['review-center']
+  }));
+  for (const isMerged of [false, true]) {
+    merged = isMerged;
+    shell.spaces = shell.phoneMoreSpaces();
+    const keys = shell.destinationKeys();
+    assert.ok(keys.includes('schedules'));
+    assert.ok(!keys.includes('review_center'));
+  }
+
+  // Negative 2: module unavailable / disconnected / demo excludes review_center even when not omitted.
+  model.event(JSON.stringify({
+    type: 'navigation',
+    pages: { order: [], shown: [], hidden: ['review-center', 'routines'] },
+    sidebar_enabled: [],
+    sidebar_omitted: []
+  }));
+  for (const gateCase of [
+    { features: ['modules', 'navigation_sidebar_visibility_v1', 'navigation_sidebar_visibility_v2'], connected: true, demo: false },
+    { features: ['modules', 'module.external-review', 'navigation_sidebar_visibility_v1', 'navigation_sidebar_visibility_v2'], connected: false, demo: false },
+    { features: ['modules', 'module.external-review', 'navigation_sidebar_visibility_v1', 'navigation_sidebar_visibility_v2'], connected: true, demo: true }
+  ]) {
+    model.features = gateCase.features;
+    model.connected = gateCase.connected;
+    model.demo = gateCase.demo;
+    assert.equal(model.isExternalReviewModuleAllowed(), false);
+    for (const isMerged of [false, true]) {
+      merged = isMerged;
+      shell.spaces = shell.phoneMoreSpaces();
+      assert.ok(!shell.destinationKeys().includes('review_center'));
+    }
+  }
+});
+
 test('sidebar recovery and opt-in enable/disable are single authorized PATCHes, and reset writes empty visibility masks', async () => {
   const writes = [];
   const model = makeMockClient((path, method, body) => {

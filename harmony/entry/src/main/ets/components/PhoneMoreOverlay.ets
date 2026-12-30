@@ -98,14 +98,17 @@ export struct PhoneMoreOverlay {
       if (key && !out.includes(key)) out.push(key);
     }
     const config = Wire.parse(this.model.sidebarConfig);
-    const reviewVisible = arrangeHarmonyNavigationPages(
+    const reviewArranged = arrangeHarmonyNavigationPages(
       ['review_center'],
       readSidebarPages(config['pages']),
       parseHiddenHubPages(this.model.sidebarConfig),
       readSidebarOmitted(config['sidebar_omitted']),
       [],
       false
-    ).shownSpaces.includes('review_center');
+    );
+    const reviewVisible =
+      reviewArranged.shownSpaces.includes('review_center') ||
+      reviewArranged.hiddenSpaces.includes('review_center');
     if (this.model.isExternalReviewModuleAllowed() && !out.includes('review_center') && reviewVisible) {
       const settingsIndex = out.indexOf('settings');
       if (settingsIndex >= 0) out.splice(settingsIndex, 0, 'review_center');
