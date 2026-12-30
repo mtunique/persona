@@ -170,8 +170,12 @@ struct BotChatsSheet: View {
         } footer: {
             if let failure = chats.workFailure {
                 Text(failure).foregroundStyle(Theme.danger).accessibilityIdentifier("bot-chats.failure")
-            } else if chats.earlier == .unconfirmed, chats.work == nil {
-                Text("The last new chat wasn't confirmed. Trying again won't start a second one.")
+            } else if chats.work == nil {
+                switch chats.earlier {
+                case .unconfirmed: Text("The last new chat wasn't confirmed. Trying again won't start a second one.")
+                case .unresolved: Text("The last new chat may already be in the list. Open it there, or start another.")
+                case nil: EmptyView()
+                }
             }
         }
         if !sections.other.isEmpty {
