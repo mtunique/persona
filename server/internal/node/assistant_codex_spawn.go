@@ -148,7 +148,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	defer runner.Abort()
 	var proc atomic.Pointer[nodeassistant.Process]
 	runner.OnRetire(codexRunnerRetire(n.dir, &proc))
-	gateEnv = nodeassistant.RunnerGateEnv(gateEnv, runner.Endpoints().GateBase, n.gateProxyAddr())
+	gateEnv = nodeassistant.RunnerGateEnv(gateEnv, runner.Endpoints().GateBase, n.gates().Addr())
 	cmd.Env = identity.Environment(cmd.Env, gateEnv...)
 	cmd.Env = identity.Environment(cmd.Env, modelswitch.ModelSourceEnvironment(sourceSession(assistantModelSource(execution), id), n.bin)...)
 	if agent == "codex" {
@@ -272,7 +272,7 @@ func (n *Node) realDir(dir string) string {
 type codexSparePort struct{ n *Node }
 
 func (p codexSparePort) AbandonFreshStart(id string) {
-	p.n.state.delete(id)
+	p.n.state.abandonStart(id)
 	p.n.mu.Lock()
 	delete(p.n.paths, id)
 	delete(p.n.pathsAt, id)
@@ -311,7 +311,7 @@ func (d w123bCodexCommandDeps) LauncherDefaultEffort(l proto.ManagedLauncher) st
 func (d w123bCodexCommandDeps) EnvClearFor(l proto.ManagedLauncher) []string { return envClearFor(l) }
 func (d w123bCodexCommandDeps) OtherSpelling(key string) []string            { return otherSpelling(key) }
 func (d w123bCodexCommandDeps) ShellEnvCarriers(assignments []string) (args, env []string) {
-	return codexShellEnvCarriers(assignments)
+	return codexstart.ShellEnvCarriers(assignments)
 }
 func (d w123bCodexCommandDeps) ShellFlag(shell string) string { return shellFlag(shell) }
 func (d w123bCodexCommandDeps) WithOpGuardEnv(env []string, dir string) []string {
