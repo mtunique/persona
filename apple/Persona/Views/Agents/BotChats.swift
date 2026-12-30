@@ -151,6 +151,18 @@ nonisolated enum BotChatError: Error, LocalizedError {
     }
 }
 
+nonisolated extension BotChatError {
+    /// What a failed call says to the user. The hub's own words for these refusals name request ids and are for a log.
+    static func words(_ error: Error) -> String {
+        switch (error as? APIError)?.code {
+        case "bot_chat_unavailable": String(localized: "The bot's computer didn't answer. Try again in a moment.")
+        case "bot_chat_unsupported": String(localized: "The bot's computer can't do this right now")
+        case "bot_chat_conflict": String(localized: "This list is out of date. Refresh and try again.")
+        default: error.isTimeout ? String(localized: "The bot's computer didn't answer. Try again in a moment.") : error.localizedDescription
+        }
+    }
+}
+
 nonisolated struct BotChatList: Decodable, Hashable, Sendable {
     let machineId: MachineID
     let botId: BotID
@@ -294,8 +306,8 @@ actor BotChatRequests {
 }
 
 extension APIClient {
-    /// Longer than the minute the hub gives the computer, so its own answer comes first.
-    private static let botChatTimeout: TimeInterval = 75
+    /// Longer than the hub waits for the computer (85 s at most for a start), so its own answer comes first.
+    private static let botChatTimeout: TimeInterval = 100
     private struct BotChatOpen: Encodable { var machineId: MachineID; var botId: BotID; var chatId: BotChatID }
     private struct BotChatStart: Encodable { var machineId: MachineID; var botId: BotID; var clientId: String }
 

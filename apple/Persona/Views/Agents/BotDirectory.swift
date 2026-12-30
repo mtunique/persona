@@ -146,7 +146,7 @@ import PersonaWire
             failure = nil
         case .failure(let error):
             canStart = false
-            if !error.isCancellation { failure = error.localizedDescription }
+            if !error.isCancellation { failure = BotChatError.words(error) }
         }
     }
 
@@ -191,7 +191,7 @@ import PersonaWire
         switch result {
         case .success(let key): return key
         case .failure(let error):
-            workFailure = error.localizedDescription
+            workFailure = BotChatError.words(error)
             return nil
         }
     }

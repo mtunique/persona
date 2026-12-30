@@ -340,6 +340,24 @@ import PersonaWire
         #expect(Set(ids).count == 2 && model.earlier == nil)
     }
 
+    /// The hub's words for these are a developer's; the sheet says them in the user's.
+    @Test func aRefusalIsSaidInPlainWords() async throws {
+        let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
+        hub.on("GET", Self.path, json: Self.list)
+        await model.load(Self.target, api: hub.client)
+        let words = "agents: the bot's computer did not do it; try again with the same clientId"
+        for (status, code) in [(502, "bot_chat_unavailable"), (404, "bot_chat_unsupported"), (409, "bot_chat_conflict")] {
+            hub.on("POST", Self.path) { _ in throw APIError(status: status, message: words, fields: ["code": code]) }
+            #expect(await model.start(api: hub.client) == nil)
+            let said = try #require(model.workFailure)
+            #expect(!said.isEmpty && !said.contains("clientId") && !said.contains("agents:"), "\(code)")
+        }
+        hub.on("GET", Self.path) { _ in throw APIError(status: 502, message: words, fields: ["code": "bot_chat_unavailable"]) }
+        await model.load(Self.target, api: hub.client)
+        #expect(model.failure == BotChatError.words(APIError(status: 502, message: words, fields: ["code": "bot_chat_unavailable"])))
+        #expect(BotChatError.words(BotChatError.mismatch) == BotChatError.mismatch.localizedDescription)
+    }
+
     @Test func aListThatCannotBeReadAgainStaysButAllowsNothing() async throws {
         let hub = FakeHub(), model = BotChatsModel(requests: BotChatRequests(folder: folder()))
         hub.on("GET", Self.path, json: Self.list)
