@@ -21,9 +21,14 @@ import PersonaWire
     """
 
     private static func json(_ bot: String?, id: String = row, title: String = "Helper", rank: Int64 = 100, unread: Int = 0) -> String {
-        #"{"id":"\#(id)","source":"s","sessionKey":"endpoint","provider":"\#(bot == nil ? "muse" : "bot")","title":"\#(title)","canSend":true,"#
-            + #""unreadCount":\#(unread),"rankTimeMs":\#(rank)\#(bot.map { #","bot":"# + $0 } ?? "")}"#
+        let carried = bot.map { #","bot":"# + $0 } ?? ""
+        return #"{"id":"\#(id)","source":"s","sessionKey":"endpoint","provider":"\#(bot == nil ? "muse" : "bot")","title":"\#(title)","canSend":true,"#
+            + #""unreadCount":\#(unread),"rankTimeMs":\#(rank)\#(carried)}"#
     }
+
+    /// One more text field of an object, or none. Apart from the text around it: `test_apple_state_initial_values.py` never
+    /// ends on a raw string inside another.
+    private static func field(_ name: String, _ value: String?) -> String { value.map { #","\#(name)":"\#($0)""# } ?? "" }
 
     private func session(_ bot: String?, id: String = row, title: String = "Helper", rank: Int64 = 100, unread: Int = 0) throws -> PersonalAgentSession {
         try JSON.decoder.decode(PersonalAgentSession.self, from: Data(Self.json(bot, id: id, title: title, rank: rank, unread: unread).utf8))
@@ -98,7 +103,8 @@ import PersonaWire
     }
 
     private static func chats(closed: Bool, home: String = "home1", bot: String = "b-1", machine: String = "m1") -> String {
-        #"{"machineId":"\#(machine)","botId":"\#(bot)","canCreate":true,"chats":[{"chatId":"h","sessionId":"\#(home)","home":true},{"chatId":"o","sessionId":"old1"\#(closed ? #","closed":true"# : "")}]}"#
+        let state = closed ? #","closed":true"# : ""
+        return #"{"machineId":"\#(machine)","botId":"\#(bot)","canCreate":true,"chats":[{"chatId":"h","sessionId":"\#(home)","home":true},{"chatId":"o","sessionId":"old1"\#(state)}]}"#
     }
 
     @Test func whereAnAnswerGoesIsSaidOnlyOnceTheComputerHasSaidSo() async throws {
@@ -214,7 +220,7 @@ import PersonaWire
 
     @Test func onlyBotsThatShareANameSayTheirComputer() throws {
         func bot(_ machine: String, _ name: String?) -> String {
-            #"{"botId":"b-1","machineId":"\#(machine)"\#(name.map { #","machineName":"\#($0)""# } ?? ""),"status":"idle"}"#
+            #"{"botId":"b-1","machineId":"\#(machine)"\#(Self.field("machineName", name)),"status":"idle"}"#
         }
         let rows = [try session(bot("m1", "Studio"), id: "1", title: "Helper"), try session(bot("m2", "Laptop"), id: "2", title: "helper"),
                     try session(bot("m3", nil), id: "3", title: "Helper"), try session(bot("m1", "Studio"), id: "4", title: "Nightly"),
@@ -629,7 +635,7 @@ import PersonaWire
         // The chat's own row has the title throughout.
         let row = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"m1","session_id":"side1","title":"Paint","cwd":"/tmp/b","status":"idle","bot":{"id":"b-1","name":"Helper"}}"#.utf8))
         func asks(_ title: String?, machine: String = "m1") -> String {
-            #"{"botId":"b-1","machineId":"\#(machine)","sessionId":"home1","status":"needs_you","needsYou":1,"ask":"Go on?","waiting":[{"id":"q1","sessionId":"side1","ask":"Go on?"\#(title.map { #","chatTitle":"\#($0)""# } ?? "")}]}"#
+            #"{"botId":"b-1","machineId":"\#(machine)","sessionId":"home1","status":"needs_you","needsYou":1,"ask":"Go on?","waiting":[{"id":"q1","sessionId":"side1","ask":"Go on?"\#(Self.field("chatTitle", title))}]}"#
         }
         func page(_ rows: [String], revision: Int, more: Bool = false) -> Data {
             Data(#"{"sessions":[\#(rows.joined(separator: ","))],"remove":[],"has_more":\#(more),"next_cursor":"next","revision":"\#(revision)","total":3,"counts":{"total":3,"machine":{},"project":{},"group":{},"state":{"needs_you":3},"revision":"\#(revision)"}}"#.utf8)
@@ -714,7 +720,7 @@ import PersonaWire
     }
 
     private static func asks(_ titles: [String?], machine: String = "m1", id: String = row, rank: Int64 = 100, unread: Int = 0, ask: String = "Go on?") -> String {
-        let waiting = titles.enumerated().map { n, title in #"{"id":"q\#(n)","sessionId":"side\#(n)","ask":"\#(ask)"\#(title.map { #","chatTitle":"\#($0)""# } ?? "")}"# }
+        let waiting = titles.enumerated().map { n, title in #"{"id":"q\#(n)","sessionId":"side\#(n)","ask":"\#(ask)"\#(field("chatTitle", title))}"# }
         return json(#"{"botId":"b-1","machineId":"\#(machine)","sessionId":"home1","status":"needs_you","needsYou":\#(titles.count),"waiting":[\#(waiting.joined(separator: ","))]}"#, id: id, rank: rank, unread: unread)
     }
 
