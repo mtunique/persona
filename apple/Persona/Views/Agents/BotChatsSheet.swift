@@ -123,6 +123,46 @@ struct BotHomeNotice: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Set by `BotAnswers` on the footer of a chat's own page, for the notice among its cards.
+    @Entry var botFooter: BotAnswers.Footer? = nil
+}
+
+/// On the footer of a chat's own page: where the open question of a bot's closed chat is answered. Asked for while a card of
+/// the chat's own waits, and said by `BotFooterNotice`.
+struct BotAnswers: ViewModifier {
+    struct Footer {
+        let asks: Bool
+        let place: BotAnswerPlace
+        let open: (SessionKey) -> Void
+    }
+
+    let key: SessionKey
+    /// A coding Agent's chat, and none of its subagents'.
+    let shown: Bool
+    let cards: [PendingCards.Card]
+    let open: (SessionKey) -> Void
+    @State private var place = BotAnswerPlace()
+
+    func body(content: Content) -> some View {
+        // Not a card of a chat folded under this one, nor one only Orca takes the answer to.
+        let asks = shown && cards.contains { $0.interaction.sessionKey == key && $0.interaction.terminalOnly != true }
+        content
+            .environment(\.botFooter, shown ? Footer(asks: asks, place: place, open: open) : nil)
+            .background { if asks { BotAnswerWatcher(key: key, place: place) } }
+    }
+}
+
+/// `BotHomeNotice` where the footer has its cards. Nothing on every other page, and no room taken.
+struct BotFooterNotice: View {
+    @Environment(\.botFooter) private var footer
+    let key: SessionKey
+
+    var body: some View {
+        if let footer { BotHomeNotice(key: key, asks: footer.asks, place: footer.place, open: footer.open) }
+    }
+}
+
 /// Behind the composer while a card of the chat's own waits: asks where its answer goes, again whenever that may have changed.
 /// Draws nothing.
 struct BotAnswerWatcher: View {
