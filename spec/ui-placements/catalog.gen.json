@@ -11913,7 +11913,8 @@
               "core/navigation.sidebar-terminal",
               "core/navigation.sidebar-agents-mark-all-seen",
               "core/navigation.sidebar-agents-archives",
-              "core/navigation.sidebar-agents-snoozed"
+              "core/navigation.sidebar-agents-snoozed",
+              "core/navigation.sidebar-agents-hidden"
             ]
           },
           "recommended": {
@@ -11928,7 +11929,8 @@
               "core/navigation.sidebar-terminal",
               "core/navigation.sidebar-agents-archives",
               "core/navigation.sidebar-agents-mark-all-seen",
-              "core/navigation.sidebar-agents-snoozed"
+              "core/navigation.sidebar-agents-snoozed",
+              "core/navigation.sidebar-agents-hidden"
             ]
           }
         },
@@ -11945,7 +11947,8 @@
               "core/navigation.sidebar-terminal",
               "core/navigation.sidebar-agents-mark-all-seen",
               "core/navigation.sidebar-agents-archives",
-              "core/navigation.sidebar-agents-snoozed"
+              "core/navigation.sidebar-agents-snoozed",
+              "core/navigation.sidebar-agents-hidden"
             ]
           },
           "recommended": {
@@ -11960,7 +11963,8 @@
               "core/navigation.sidebar-terminal",
               "core/navigation.sidebar-agents-archives",
               "core/navigation.sidebar-agents-mark-all-seen",
-              "core/navigation.sidebar-agents-snoozed"
+              "core/navigation.sidebar-agents-snoozed",
+              "core/navigation.sidebar-agents-hidden"
             ]
           }
         }
@@ -12177,6 +12181,27 @@
         },
         {
           "id": "core/navigation.sidebar-agents-snoozed",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/navigation.sidebar-agents-hidden",
           "scopes": {
             "web:compact": {
               "released": {
