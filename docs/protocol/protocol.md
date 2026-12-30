@@ -1954,7 +1954,7 @@ Provider responses carry only the description and `has_key`, never secrets. Defa
  // cwd: for a card of an assistant chat, the chat's directory, where it started (set by the node, and again by the manager when it takes the card), not
  // the hook's directory after a `cd`; a hook directory inside a health space a chat outside it does not have is kept. A card whose cwd is a health space's
  // directory or inside one counts as the health space's: hidden on the lock screen, not forwarded, confirmed each time (#2368, docs/assistant/health.md)
- "bot":{"id":"…","name":"…","home":false}, // when the session is a bot's chat: its bot, as in Session.bot (#50238). The Inbox says who asks with it, and in which chat with session_title, which is no name when bot.untitled. Set by the manager when sending to clients; absent otherwise
+ "bot":{"id":"…","name":"…","home":false}, // when the session is a bot's chat: its bot, as in Session.bot (#50238). The Inbox says who asks with it, and in which chat with session_title, which is no name when bot.untitled. Set by the manager when sending to clients; absent otherwise. While a bot's card waits, both follow its session's row: when the chat is renamed, or is no longer the Home Chat, the same card (id, created_at) comes again as an `interaction` event with the new names. That is no new question: a client replaces the card in place, keeps a draft answer, and alerts nobody (#50482)
  "task_title":"…",   // when the asking Agent works on a task opened from an assistant chat, the hub fills in the task name when sending to clients (docs/assistant/unified-entry.md)
  "folded_under":"<sid>",   // when the asking session is a child folded under another (its folded_under, see "Session hierarchy"): the session whose chat shows the card. Set by the manager when sending to clients; absent otherwise
  "folded_under_machine_id":"<mid>", // beside folded_under when that ancestor lives on another computer; absent for same-machine folds. Set by the manager when sending to clients
@@ -7613,7 +7613,7 @@ with `sessions: true` in that reply, a live bucket also carries `sessions`, a ma
 A minute has a bucket per model, launcher and agent (`agent`: `proto.Session.Agent`'s names, absent from an older node, #9984); `launchers: true`: the buckets name their launcher;
 the first one after connecting is `full: true` with the whole last 26 hours of file-metered agents (plus legacy unknown-agent rows), preserving runtime-only agents; `add: true` instead adds the buckets as per-request deltas, without replacing load/CPU metadata, and cannot be combined with `full`; `docs/apple/live-activity.md` ("Usage")),
 `metrics {sample: MetricSample}` (every 10 seconds, aligned to whole 10 seconds; the manager stores it in `machine_metrics`, `docs/server/machines.md`),
-`codex.interactions {interactions, native_evidence?, question_facts?, skippable_questions?, archived_sessions?}` (all open Codex / compatible forks questions and approvals on this machine, the questions of Claude sessions outside Persona's terminals and the commands waiting for input in agy panes ("Commands waiting for input"), sent in full on any change; the manager adds and removes cards; old versions that don't know it keep using screen cards).
+`codex.interactions {interactions, native_evidence?, question_facts?, skippable_questions?, archived_sessions?, archived_through?}` (all open Codex / compatible forks questions and approvals on this machine, the questions of Claude sessions outside Persona's terminals and the commands waiting for input in agy panes ("Commands waiting for input"), sent in full on any change; the manager adds and removes cards; old versions that don't know it keep using screen cards).
 (All of these first reach the manager connected to this computer; interactions, status, usage and monitoring belong to it, and it forwards what the App needs to the hub; see "Computer events" below.)
 
 node → manager / hub requests (`interaction.create`, `computer.elicit`, `mcp.*`, `assistant.lark`, `lark.sent`, `gate.relay`, `mail.attachment` answered by the manager; `notify` answered by the hub; `agents.owner_lines` the manager's alone, never passed on):
@@ -9993,7 +9993,7 @@ For a row whose `bot.chatsAvailable` is true (#50238). `{id}` is the row's id, p
 - **A chat nobody has named** has no `title` here, or the last words asked in it. Its session has a `title` all the same, "Home" or "Grok Chat", because Orca shows one, and says `bot.untitled: true`. A client then shows what this list has, else its own words for a new or an earlier chat, never that `title`. Only the server decides this: a chat its owner named "Home" or "Grok Chat" is not `untitled`, so a client never compares titles.
 - **Who gets an answer.** The answer to a question's card goes to the chat that asked while that chat is open. While it is closed (usually the Home Chat before the present one) the answer goes to the bot's open Home Chat, and names the item it is about. An ordinary message always goes to the session it is sent to, and opens a closed chat again; the answer then goes there too. Orca moves neither the item nor its question. When the bot has no open Home Chat either, the question comes back as a card that says so.
 - The computer the bot runs on decides that, at the moment the answer reaches it, by the chats it saw open in its last look, at most 1.5 s before. The session's `status` comes from the same look: `offline` is closed, everything else is open. So a client that says where an answer will go takes it from the live row of the card's `machine_id` + `session_id`, not from `waiting[].closed`, which follows it. No card or entry carries the destination: it would be a copy of that `status` that is sent less often. What a client shows is where the answer goes now, not a promise. It sends the answer once, to `POST /interactions/{id}/resolve`, and never as a message besides.
-- When a chat of the bot is opened or closed, its session's `status` and `folded_under` and the row's `waiting[].closed` follow within a few seconds, each by its own event. The open Home Chat is never folded.
+- When a chat of the bot is opened or closed, its session's `status` and `folded_under` and the row's `waiting[].closed` follow within a few seconds, each by its own event. The first list that has a chat already says whether somebody named it, and whether it folds (#50482). The open Home Chat is never folded.
 - Orca answers a new chat with one nobody has written in yet when the bot has one, so two requests can lead to the same empty chat.
 - Errors carry `code`: `bot_chat_conflict` (409, the `clientId` or the row is another bot's), `bot_chat_unresolved` (409, an earlier try may have made the chat and it cannot be told which; the client shows the list again), `bot_chat_unsupported` (404), `bot_chat_unavailable` (502, may be tried again as it is). 400 is a malformed request, 403 a device that may not.
 
@@ -11420,12 +11420,17 @@ uses a 5-minute fallback interval. If native rollout facts do not already settle
 update can trigger an immediate recheck when it drops a queued card or changes its native source status or
 terminal-only flag. For a missing non-native card, the delivery loop uses the node's reply to settle the delivery.
 
-With `native_evidence: true`, the optional `archived_sessions` list identifies native archives on the sending machine
-for which the node previously published a Codex question (#50234). The manager withdraws only unlisted native
-questions in those sessions. An answer receipt or a delivery already in progress takes precedence. The node tracks
-session IDs in memory until the question deadlines, across resident reconnects. It sends a new snapshot when the
-archive evidence changes, even when both question lists are empty. Older nodes omit this field and older managers
-ignore it. A missing session alone is inconclusive.
+With `native_evidence: true`, the optional `archived_sessions` list reports confirmed native archives on the sending
+machine (#50234). The node checks sessions whose questions it published and the manager's current
+`node.configure.pending_interaction_sessions` snapshot. This recovers questions after a cold restart, including when
+the manager restores them after the first inventory (#50470). A pending ID or a missing session alone proves nothing.
+
+The optional `archived_through` map bounds each listed archive by a timestamp on the node. Evidence can come from
+a moved rollout's last write, a dated SQLite archive (last thread update on older schemas), or an app-server archive
+event. A whole-second database timestamp does not cover a later fractional timestamp in that second. The manager
+withdraws only unlisted native questions in the matching session at or before its bound. A reported answer or
+in-flight delivery takes precedence. Both fields participate in snapshot change detection even when there are no
+open cards. Older nodes can omit the bounds and older managers ignore them.
 
 For a queued occurrence advertising `can_interrupt_answer`, resolve with `action: "interrupt_and_deliver"` signals its
 existing worker to try delivery immediately and reset the backoff. The manager retains the first accepted answers

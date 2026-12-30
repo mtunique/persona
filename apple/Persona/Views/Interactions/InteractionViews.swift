@@ -794,6 +794,7 @@ struct PermissionForm: View {
     @State var answerState = InteractionAnswerState()
 
     @ViewBuilder var answers: some View {
+        let bodyBlocked = interaction.outboundMessageReview?.isBlocked == true
         HStack {
             Button { send(Resolution(allow: false)) } label: {
                 Text("Deny").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
@@ -803,6 +804,7 @@ struct PermissionForm: View {
                 Text("Allow [Notification Actions ce7ef2]").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
             }
             .themedButton(prominent: true)
+            .disabled(bodyBlocked)
         }
         .controlSize(.large)
         if let phrase = interaction.ownerApprovalPhrase {
@@ -815,6 +817,7 @@ struct PermissionForm: View {
                     .frame(maxWidth: .infinity)
             }
             .themedButton()
+            .disabled(bodyBlocked)
             .accessibilityIdentifier("owner-approval-exact-reply")
         }
         if interaction.offersAlways {
@@ -825,6 +828,7 @@ struct PermissionForm: View {
             .minimumScaleFactor(0.8)
             .font(Theme.Font.caption)
             .frame(maxWidth: .infinity)
+            .disabled(bodyBlocked)
             if let scope = interaction.alwaysScopeDetail {
                 Text(scope).font(Theme.Font.caption).foregroundStyle(.secondary)
             }
@@ -842,6 +846,7 @@ struct AgentPermissionForm: View {
     @FocusState var whyFocused: Bool
 
     @ViewBuilder var answers: some View {
+        let bodyBlocked = interaction.outboundMessageReview?.isBlocked == true
         HStack {
             Button { send(Resolution(allow: false)) } label: {
                 Text("Deny").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
@@ -851,6 +856,7 @@ struct AgentPermissionForm: View {
                 Text("Approve [Interaction Views 905819]").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
             }
             .themedButton(prominent: true)
+            .disabled(bodyBlocked)
         }
         .controlSize(.large)
         if interaction.offersAlways {
@@ -865,6 +871,7 @@ struct AgentPermissionForm: View {
             }
             .font(Theme.Font.caption)
             .frame(maxWidth: .infinity)
+            .disabled(bodyBlocked)
             .accessibilityIdentifier("codex-always")
             if (interaction.alwaysLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let scope = interaction.alwaysScopeDetail {
