@@ -636,6 +636,50 @@ function projectHealthVisibilitySet(availableKeys: readonly string[], keys: Set<
   return keys;
 }
 
+function projectHealthOmittedSet(
+  availableKeys: readonly string[],
+  omittedKeys: Set<string>,
+  pages: SidebarPagesConfig | undefined
+): Set<string> {
+  const hasNativeHealth = availableKeys.includes('health');
+  const hasExtensionHealth = availableKeys.includes(HEALTH_EXTENSION_PAGE_KEY);
+  const hasExplicitExtPlacement =
+    (pages?.shown || []).some((k: string) => canonicalSidebarPageKey(k) === HEALTH_EXTENSION_PAGE_KEY) ||
+    (pages?.hidden || []).some((k: string) => canonicalSidebarPageKey(k) === HEALTH_EXTENSION_PAGE_KEY);
+  if (hasNativeHealth && !hasExtensionHealth) {
+    if (omittedKeys.has(HEALTH_EXTENSION_PAGE_KEY)) {
+      const next = new Set<string>(omittedKeys);
+      next.add('health');
+      return next;
+    }
+    if (omittedKeys.has('health') && hasExplicitExtPlacement) {
+      const next = new Set<string>(omittedKeys);
+      next.delete('health');
+      return next;
+    }
+    return omittedKeys;
+  }
+  if (hasExtensionHealth && !hasNativeHealth) {
+    if (omittedKeys.has('health') && !hasExplicitExtPlacement) {
+      const next = new Set<string>(omittedKeys);
+      next.add(HEALTH_EXTENSION_PAGE_KEY);
+      return next;
+    }
+  }
+  return omittedKeys;
+}
+
+function isHealthExtensionExplicitlyHidden(
+  pages: SidebarPagesConfig | undefined,
+  hiddenHubCanon: ReadonlySet<string>
+): boolean {
+  const hiddenExplicit = new Set<string>((pages?.hidden || []).map((k: string) => canonicalSidebarPageKey(k)));
+  const shownExplicit = new Set<string>((pages?.shown || []).map((k: string) => canonicalSidebarPageKey(k)));
+  if (hiddenExplicit.has(HEALTH_EXTENSION_PAGE_KEY)) return true;
+  if (shownExplicit.has(HEALTH_EXTENSION_PAGE_KEY)) return false;
+  return hiddenExplicit.has('health') || (!shownExplicit.has('health') && hiddenHubCanon.has('health'));
+}
+
 export function arrangeHarmonyNavigationPages(
   availableSpaces: readonly string[],
   pages: SidebarPagesConfig | undefined,
@@ -654,9 +698,10 @@ export function arrangeHarmonyNavigationPages(
     }
   }
   const canonicalOrder = (pages?.order || []).map((k: string) => canonicalSidebarPageKey(k));
-  const omitted = projectHealthVisibilitySet(
+  const omitted = projectHealthOmittedSet(
     defaultCanon,
-    new Set<string>(readSidebarOmitted(sidebarOmitted as Object).map(canonicalSidebarPageKey))
+    new Set<string>(readSidebarOmitted(sidebarOmitted as Object).map(canonicalSidebarPageKey)),
+    pages
   );
   const enabled = projectHealthVisibilitySet(
     defaultCanon,
@@ -684,7 +729,9 @@ export function arrangeHarmonyNavigationPages(
     const space = resolveAvailableHarmonySpace(canonKey, availableSpaces);
     if (!space || emittedSpaces.has(space)) continue;
     emittedSpaces.add(space);
-    const explicitlyHidden = hiddenExplicit.has(canonKey) || (!shownExplicit.has(canonKey) && hiddenHubCanon.has(canonKey));
+    const explicitlyHidden = canonKey === 'health'
+      ? isHealthExtensionExplicitlyHidden(pages, hiddenHubCanon)
+      : hiddenExplicit.has(canonKey) || (!shownExplicit.has(canonKey) && hiddenHubCanon.has(canonKey));
     if (explicitlyHidden) {
       hiddenSpaces.push(space);
     } else {

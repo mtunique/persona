@@ -30,7 +30,14 @@ import type {
   PhoneChatSessionKey
 } from '../core/PhoneChats';
 import type { ReadingAnchor } from '../core/ConversationReading';
+import { parseHiddenHubPages } from '../core/HubModules';
 import { isDeletedConversation } from '../core/RemovalRules';
+import {
+  arrangeHarmonyNavigationPages,
+  HEALTH_EXTENSION_PAGE_KEY,
+  readSidebarOmitted,
+  readSidebarPages
+} from '../core/SidebarNavigation';
 import type { ClientModel } from './ClientModel';
 import type { DeviceLook } from './DeviceLook';
 import { ResourceRow, Wire } from './Wire';
@@ -514,24 +521,43 @@ export class PhoneChatsController {
       if (k === 'applications' && !applicationsVisible) continue;
       gated.push(k);
     }
-    const drawerSpaces = model.arrangedSidebarSpaces(gated);
+    const config = Wire.parse(model.sidebarConfig);
+    const pagesConfig = readSidebarPages(config['pages']);
+    const hiddenHub = parseHiddenHubPages(model.sidebarConfig);
+    const omitted = readSidebarOmitted(config['sidebar_omitted']);
+    // Mobile More already stows pages off the bottom bar, so ignore sidebar_enabled while keeping
+    // user ordering, Put Away grouping (pages.hidden), capability gates, and explicit sidebar_omitted (#50343).
+    const agentsArranged = arrangeHarmonyNavigationPages(['agents'], pagesConfig, hiddenHub, omitted, [], false);
+    const moreArranged = arrangeHarmonyNavigationPages(gated, pagesConfig, hiddenHub, omitted, [], false);
     const main: PhoneBarCard[] = [];
+    const away: PhoneBarCard[] = [];
     const seen = new Set<string>();
-    const pushSpace = (kind: string): void => {
+    const pushSpace = (kind: string, target: PhoneBarCard[], hiddenInSidebar: boolean): void => {
       const id = this.spaceToCardId(kind);
       if (!id || seen.has(id) || id === 'persona' || id === 'settings') return;
       seen.add(id);
       const count = countFor(kind);
       const needs = kind === 'agents' || kind === 'inbox' || kind === 'todo';
-      main.push({ id, spaceKind: kind, title: titleFor(kind), count, needs, movable: true });
+      target.push({ id, spaceKind: kind, title: titleFor(kind), count, needs, hiddenInSidebar, movable: true });
     };
-    pushSpace('agents');
-    for (const kind of drawerSpaces) pushSpace(kind);
+    if (agentsArranged.shownSpaces.includes('agents')) {
+      pushSpace('agents', main, false);
+    } else if (agentsArranged.hiddenSpaces.includes('agents')) {
+      pushSpace('agents', away, true);
+    }
+    for (const kind of moreArranged.shownSpaces) pushSpace(kind, main, false);
+    for (const kind of moreArranged.hiddenSpaces) pushSpace(kind, away, true);
+    // Saved Health pins may use either legacy `health` or extension `p:health/home`; normalize to the card ID present.
+    const rawSaved = this.barOrder ?? [];
+    const savedOrder = rawSaved.map((id: string): string => {
+      if (id === HEALTH_EXTENSION_PAGE_KEY && seen.has('health')) return 'health';
+      return id;
+    });
     this.updateBarCatalog({
       scope: this.scopeFor(model),
       main,
-      away: [],
-      savedOrder: this.barOrder ?? [],
+      away,
+      savedOrder,
       messages: false,
       assistantCard: {
         id: PHONE_CHATS_FIXED_LEADING_ID,

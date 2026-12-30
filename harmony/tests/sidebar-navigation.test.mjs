@@ -270,6 +270,26 @@ test('Harmony projects p:health/home sidebar_enabled and sidebar_omitted onto na
   const omittedViaExt = arrangeHarmonyNavigationPages(spaces, undefined, new Set(), ['p:health/home'], ['p:health/home'], true);
   assert.deepEqual(omittedViaExt.shownSpaces, []);
 
+  // Legacy health omission is overridden only by explicit p:health/home placement (shown or hidden), never by legacy health placement.
+  const legacyShownOmitted = arrangeHarmonyNavigationPages(
+    spaces, { order: [], shown: ['health'], hidden: [] }, new Set(), ['health'], ['p:health/home'], true
+  );
+  assert.deepEqual(legacyShownOmitted.shownSpaces, []);
+  const extShownOverridesLegacyOmit = arrangeHarmonyNavigationPages(
+    spaces, { order: [], shown: ['p:health/home'], hidden: [] }, new Set(), ['health'], ['p:health/home'], true
+  );
+  assert.deepEqual(extShownOverridesLegacyOmit.shownSpaces, ['health']);
+  const extHiddenOverridesLegacyOmit = arrangeHarmonyNavigationPages(
+    spaces, { order: [], shown: [], hidden: ['p:health/home'] }, new Set(), ['health'], ['p:health/home'], true
+  );
+  assert.deepEqual(extHiddenOverridesLegacyOmit.shownSpaces, []);
+  assert.deepEqual(extHiddenOverridesLegacyOmit.hiddenSpaces, ['health']);
+  const extOmittedAlwaysWins = arrangeHarmonyNavigationPages(
+    spaces, { order: [], shown: ['p:health/home'], hidden: [] }, new Set(), ['p:health/home'], ['p:health/home'], true
+  );
+  assert.deepEqual(extOmittedAlwaysWins.shownSpaces, []);
+  assert.deepEqual(extOmittedAlwaysWins.hiddenSpaces, []);
+
   const rowsEnabled = sidebarLayoutRows({ order: [], shown: [], hidden: [] }, [], ['p:health/home'], true, ['home', 'inbox', 'health', 'settings']);
   assert.deepEqual(rowsEnabled.pages, ['health']);
   assert.equal(rowsEnabled.omitted.includes('health'), false);
