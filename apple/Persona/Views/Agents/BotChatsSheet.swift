@@ -21,6 +21,9 @@ struct BotChatWatcher: View {
     let open: (SessionKey) -> Void
 
     private struct Shown: Hashable { var key: SessionKey; var bot: BotAddress?; var home: Bool }
+    #if DEBUG
+    private static var debugShown = false
+    #endif
 
     var body: some View {
         let session = model.session(key)
@@ -38,6 +41,15 @@ struct BotChatWatcher: View {
             .onChange(of: model.chatSwitched[opened]) { _, asked in
                 if asked == opened, key != opened { open(opened) }
             }
+            #if DEBUG
+            // `-showBotChats YES`: the sheet up once the hub lists the bot's chats, for shots and UI tests.
+            .onChange(of: BotDirectory.shared.target(bot) != nil, initial: true) { _, listed in
+                if listed, !Self.debugShown, UserDefaults.standard.bool(forKey: "showBotChats") {
+                    Self.debugShown = true
+                    ui.showsChats = true
+                }
+            }
+            #endif
             .sheet(isPresented: Binding(get: { ui.showsChats && bot != nil }, set: { ui.showsChats = $0 })) {
                 if let bot {
                     BotChatsSheet(bot: bot, name: session?.botName ?? "", current: key, ui: ui, open: open)
