@@ -158,7 +158,7 @@ var writeTools = []tool{
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "1 to 20 entry ids (memory-extension:<id> or <id>)"},
 			"reason": map[string]any{"type": "string", "description": "why the entries are wrong (at most 300 characters)"},
 		}}},
-	{Name: "enkeep_correction_decide", Description: "Apply a batch of supervisor correction dispositions: harden, catalog, rewrite, merge, route after an external destination write, discard with a reason, or undo a recent batch. Records supervisor rather than user confirmation and refuses user-edited rules. A write: the hub confirms it unless allowed for the caller.",
+	{Name: "enkeep_correction_decide", Description: "Apply a batch of supervisor correction dispositions: harden, catalog, rewrite, merge, route after an external destination write, discard with a reason, or undo a recent batch. Records supervisor rather than user confirmation and refuses user-edited rules. Optional repeat=true requires correction_ids and a verified owner quote on the occurrence day, is forbidden for discard, and counts as a normal violation without changing hardening thresholds. A write: the hub confirms it unless allowed for the caller.",
 		InputSchema: correctionDecideSchema()},
 	{Name: "enkeep_overview_run", Description: "Run a pass of enkeep memory's periodic cross-event overview now, in the " +
 		"background: weekly (the week's cross-event synthesis, period YYYY-Www), monthly (consolidation and drift, period " +

@@ -1817,6 +1817,15 @@ func (s *State) EntryPassesBand0SecondaryGate(e *entry.Entry) bool {
 // only means "requirement pending disposition"; durable calm statements also
 // need direct self-correction evidence before they count as corrections.
 func (s *State) EntryIsCorrectionForCount(e *entry.Entry) bool {
+	return s.EntryCorrectionForDay(e, "")
+}
+
+// EntryCorrectionForDay additionally honors a supervisor repeat mark only on its own occurrence day.
+// The ordinary correction path is unchanged and still counts every evidence day.
+func (s *State) EntryCorrectionForDay(e *entry.Entry, day string) bool {
+	if entry.SupervisorRepeatDay(e, day) != "" {
+		return true
+	}
 	if e == nil {
 		return false
 	}

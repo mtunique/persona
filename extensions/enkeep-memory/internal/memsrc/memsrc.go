@@ -1497,6 +1497,9 @@ func recentExplicitCorrectionRecallResolved(st *store.State, e *entry.Entry, asO
 		return 0, false
 	}
 	fastDay := entry.FastHotDay(e)
+	if fastDay == "" || !st.EntryCorrectionForDay(e, fastDay) {
+		fastDay = entry.SupervisorRepeatDay(e, "")
+	}
 	isCorrection := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
 	if !st.EntryIsCorrectionForCount(e) {
 		return 0, false
@@ -1612,7 +1615,7 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 		}
 		fastDay := entry.FastHotDay(e)
 		isCorr := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
-		if fastDay == "" && !isCorr {
+		if fastDay == "" && !isCorr && entry.SupervisorRepeatDay(e, "") == "" {
 			continue
 		}
 		age := recentCorrectionWindowDays + 1
@@ -1633,7 +1636,7 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 			// type=="correction" rows, or fast_hot entries carrying a fresh
 			// direct_self_correction owner quote (durable fast_hot + stale/ordinary
 			// quotes never earn the correction boost).
-			if isCorr || (!ev.Reported && ev.Authority == entry.AuthDirectSelfCorrection) {
+			if isCorr || (!ev.Reported && ev.Authority == entry.AuthDirectSelfCorrection) || entry.SupervisorRepeatDay(e, ev.Day) != "" {
 				consider(ev.Day)
 			}
 		}

@@ -568,6 +568,12 @@ func TestContractCandidates_DurableCalmFastHotDoesNotBypassScore(t *testing.T) {
 	if got[calm.ID] || !got[real.ID] || len(got) != 1 {
 		t.Fatalf("contract candidates = %v, want only the real correction", got)
 	}
+	marked := mk("e-marked", "rule", nil)
+	marked.Verdicts = []entry.Verdict{{Disposition: &entry.DispositionRecord{Repeat: true, PendingDay: "2026-12-01"}}}
+	picked = contractCandidates(state(marked), "")
+	if len(picked) != 1 || picked[0].ID != marked.ID {
+		t.Fatalf("supervisor-marked contract candidates=%+v, want %s", picked, marked.ID)
+	}
 }
 
 func TestContractHard_CueAndConfirmationAndIgnoresRejectedFieldAlone(t *testing.T) {

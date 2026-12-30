@@ -1,0 +1,119 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+func repeatToolEntry(id, day string) *entry.Entry {
+	e := dispEntry(id, day)
+	e.Type = "rule"
+	e.Evidence = []entry.Evidence{{
+		Source: entry.SrcAsk, Ref: "asks/synthetic-repeat", Day: day,
+		Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
+		SessionClass: entry.SessionDirectHuman, Quote: "Synthetic calm requirement",
+	}}
+	return e
+}
+
+func repeatRouteDecision(id string, repeat bool) dispositionDecision {
+	return dispositionDecision{Action: "route", CorrectionIDs: []string{id}, Repeat: repeat,
+		Destination: "space", Target: "synthetic-space", Landed: "registered synthetic destination"}
+}
+
+func TestRepeatDecisionRequiresOwnerQuoteAndRejectsDiscard(t *testing.T) {
+	t.Run("missing quote on occurrence day", func(t *testing.T) {
+		e := repeatToolEntry("entry-repeat-no-quote", "2026-12-28")
+		e.Evidence[0].Day = "2026-12-27"
+		a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e})
+		_, err := callDecide(a, repeatRouteDecision(e.ID, true))
+		if err == nil || !strings.Contains(err.Error(), "verified owner quote") {
+			t.Fatalf("repeat without same-day owner quote error=%v", err)
+		}
+		if st.S.Entries[e.ID].LatestDisposition() != nil {
+			t.Fatal("rejected repeat wrote a disposition")
+		}
+	})
+	t.Run("discard", func(t *testing.T) {
+		e := repeatToolEntry("entry-repeat-discard", "2026-12-28")
+		a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e})
+		_, err := callDecide(a, dispositionDecision{Action: "discard", CorrectionIDs: []string{e.ID}, Repeat: true, Reason: "synthetic"})
+		if err == nil || !strings.Contains(err.Error(), "discard cannot be marked repeat") {
+			t.Fatalf("discard repeat error=%v", err)
+		}
+		if st.S.Entries[e.ID].LatestDisposition() != nil {
+			t.Fatal("rejected discard wrote a disposition")
+		}
+	})
+}
+
+func TestRepeatRouteCountsInWeeklyViolationRouteAndMemberSummaryThenUndo(t *testing.T) {
+	day := "2026-12-28"
+	e := repeatToolEntry("entry-repeat-count", day)
+	root := &entry.Entry{ID: "entry-repeat-class", Facet: entry.Interaction, Grain: entry.Class, Members: []string{e.ID}, MemberSummary: &entry.MemberSummary{}}
+	a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e, root.ID: root})
+	st.RecomputeProvenanceCacheForEntriesLocked(map[string]bool{e.ID: true})
+
+	weekly := func() bool {
+		for _, stat := range overview.ContractViolations(st.S, nil, "2026-12-01", "2026-12-31", 0) {
+			if stat.ID == e.ID && stat.Recurrences > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	routeEvents := func() int {
+		events, _, _ := ledger.ViolationRouteV07(st.S, []string{e.ID}, "2026-12-29")
+		return len(events)
+	}
+	corrRefs := func() int {
+		ms := st.S.MemberSummaryOf(st.S.Entries[root.ID])
+		if ms == nil || ms.Overview == nil {
+			return 0
+		}
+		return len(ms.Overview.CorrRefs)
+	}
+	if weekly() || routeEvents() != 0 || corrRefs() != 0 {
+		t.Fatalf("baseline weekly=%v route=%d refs=%d", weekly(), routeEvents(), corrRefs())
+	}
+
+	out, err := callDecide(a, repeatRouteDecision(e.ID, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decided := st.S.Entries[e.ID]
+	if d := decided.LatestDisposition(); d == nil || !d.Repeat || d.PendingDay != day {
+		t.Fatalf("disposition=%+v", d)
+	}
+	if !st.S.EntryCorrectionForDay(decided, day) || st.S.EntryCorrectionForDay(decided, "2026-12-27") {
+		t.Fatal("repeat must count only its own day")
+	}
+	if !weekly() || routeEvents() != 1 || corrRefs() == 0 {
+		t.Fatalf("after mark weekly=%v route=%d refs=%d", weekly(), routeEvents(), corrRefs())
+	}
+	reopened, err := store.Open(st.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entry.SupervisorRepeatDay(reopened.S.Entries[e.ID], day); got == "" {
+		t.Fatalf("repeat mark absent after reopen: %q", got)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := callUndo(a, out["op_id"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	if weekly() || routeEvents() != 0 || corrRefs() != 0 {
+		t.Fatalf("after undo weekly=%v route=%d refs=%d", weekly(), routeEvents(), corrRefs())
+	}
+	if got := entry.FastHotDay(st.S.Entries[e.ID]); got != day {
+		t.Fatalf("fast_hot restored=%q want %q", got, day)
+	}
+}

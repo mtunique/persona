@@ -584,7 +584,8 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 				Authority:    ev.Authority,
 				Quote:        resolvedQuote,
 			}
-			verifiedDirect = entry.IsDirectUserCorrectionEvidenceResolved(row, hint, resolvedQuote, true)
+			verifiedDirect = entry.SupervisorRepeatDay(hydrateEntry, evDay) != "" ||
+				entry.IsDirectUserCorrectionEvidenceResolved(row, hint, resolvedQuote, true)
 		}
 		sightingDay := day
 		if verifiedDirect {
@@ -1350,6 +1351,9 @@ func accountFromEntryWithPolicyOpts(s *State, st *store.State, e *entry.Entry, r
 		day = dayPrefix(latestEv.Day)
 	}
 	datelessMultiRow := st.EntryEvidenceCount(e) > 1 && dayPrefix(latestEv.Day) == "" && dayPrefix(e.Last) != ""
+	if evDay := dayPrefix(latestEv.Day); evDay != "" && entry.SupervisorRepeatDay(e, evDay) != "" {
+		rel = RelViolation
+	}
 	scene := strings.TrimSpace(latestEv.Ref)
 	if scope != "global" && scene == "" {
 		scene = scope

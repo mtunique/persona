@@ -160,6 +160,14 @@ func resolveMemberEntry(lookup func(string) *entry.Entry, id string) *entry.Entr
 	return e
 }
 
+// RecomputeProvenanceCacheForEntriesLocked rebuilds affected summaries and ancestors under the store lock.
+func (s *Store) RecomputeProvenanceCacheForEntriesLocked(affected map[string]bool) {
+	if s == nil || s.S == nil || len(affected) == 0 {
+		return
+	}
+	ensureProvenanceCacheWithMutator(s.S, true, func(id string) *entry.Entry { return s.MutateEntry(id) }, nil, affected)
+}
+
 func ensureProvenanceCacheWithMutator(st *State, force bool, mutate func(id string) *entry.Entry, changedSessions, affectedEntries map[string]bool) (ProvenanceCacheReport, []ProvenanceChange, map[string]bool) {
 	var rep ProvenanceCacheReport
 	if st == nil {

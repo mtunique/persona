@@ -24,6 +24,32 @@ func TestExpiredPendingMarkerDoesNotTurnFreshOrdinaryQuoteIntoCorrectionBonus(t 
 	}
 }
 
+func TestSupervisorRepeatRecordRestoresFreshRecallBonusAfterDisposition(t *testing.T) {
+	e := &entry.Entry{
+		ID: "repeat-decided", Facet: entry.Interaction, Grain: entry.Action, Type: "rule",
+		Text: "End after the result", Status: entry.Candidate, Origin: entry.Behavior,
+		Last: "2026-12-29",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat, Ref: "chats/repeat-decided", Day: "2026-12-29",
+			Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
+			Quote: "End after the result",
+		}},
+		Verdicts: []entry.Verdict{{Disposition: &entry.DispositionRecord{Repeat: true, PendingDay: "2026-12-29"}}},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+	if bonus, ok := recentExplicitCorrectionRecallResolved(st, e, "2026-12-30", true); !ok || bonus == 0 {
+		t.Fatalf("marked decided entry recall bonus=%d ok=%t", bonus, ok)
+	}
+	r := entry.ResidentLedgerItem{ID: "rule-repeat", Text: "End after the result", CoveredIDs: []string{e.ID}}
+	if bonus, ok := recentLedgerCorrectionRecallBonus(st, r, "2026-12-30", true); !ok || bonus == 0 {
+		t.Fatalf("marked ledger recall bonus=%d ok=%t", bonus, ok)
+	}
+	e.Verdicts[0].Disposition.Repeat = false
+	if _, ok := recentExplicitCorrectionRecallResolved(st, e, "2026-12-30", true); ok {
+		t.Fatal("unmarked decided entry unexpectedly earned correction recall")
+	}
+}
+
 func TestFreshDurableCalmRequirementGetsNoCorrectionBonusButRealOneDoes(t *testing.T) {
 	mk := func(id, typ string) *entry.Entry {
 		return &entry.Entry{
