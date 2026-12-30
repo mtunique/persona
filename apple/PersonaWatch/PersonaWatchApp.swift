@@ -612,7 +612,8 @@ struct WatchRootView: View {
                                             .font(.footnote.weight(.semibold))
                                             .foregroundStyle(Theme.needsYou)
                                         Text(ix.watchSummary).font(.headline).lineLimit(3)
-                                        Text(ix.taskTitle.map { String(localized: "Task · \($0)") } ?? ix.sessionTitle ?? "")
+                                        Text(ix.taskTitle.map { String(localized: "Task · \($0)") }
+                                            ?? ix.botLine(model.sessions.first { $0.key == ix.sessionKey }) ?? ix.sessionTitle ?? "")
                                             .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 }

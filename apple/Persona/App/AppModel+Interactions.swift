@@ -175,7 +175,8 @@ extension AppModel {
         let currentMap = interactionStore.interactions
         var all = currentMap.filter { $0.value.group != group }
         interactionStore.withDeferredLivePendingRefresh {
-            for ix in list where !interactionStore.endedInteraction(ix) {
+            for ix in list {
+                guard !interactionStore.endedInteraction(ix) else { interactionStore.answering.hear(ix, live: false); continue }
                 if let current = all[ix.uid] ?? currentMap[ix.uid] {
                     if interactionStore.laterOccurrence(interactionStore.occurrence(ix), than: interactionStore.occurrence(current)) {
                         interactionStore.answerDeliveryChangedAt[ix.uid] = ix.answerDelivery == nil ? nil : .now
@@ -231,7 +232,7 @@ extension AppModel {
     }
 
     func receiveLiveInteraction(_ ix: Interaction) {
-        guard !interactionStore.endedInteraction(ix) else { return }
+        guard !interactionStore.endedInteraction(ix) else { interactionStore.answering.hear(ix, live: true); return }
         if let current = interactionStore.interactions[ix.uid],
            interactionStore.laterOccurrence(interactionStore.occurrence(current), than: interactionStore.occurrence(ix)) {
             return
@@ -491,7 +492,13 @@ extension AppModel {
               !interactionStore.hasLaterOccurrence(ix) else { return }
         if interactionStore.endedInteractionIDs.contains(ix.uid), interactionStore.occurrence(ix).date != nil { return }
         interactionStore.forgetEndedInteraction(ix)
-        interactionStore.interactions[ix.uid] = ix
+        var back = ix
+        // The name the hub gave the card meanwhile stands: it may have taken a title back (#50596).
+        if let now = interactionStore.interactions[ix.uid] ?? interactionStore.answering.told(ix.uid) {
+            back.sessionTitle = now.sessionTitle
+            back.bot = now.bot
+        }
+        interactionStore.interactions[ix.uid] = back
     }
 
     // MARK: Questions the assistant answered (#544)

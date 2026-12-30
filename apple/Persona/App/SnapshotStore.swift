@@ -27,7 +27,7 @@ final class SnapshotStore {
             var values = encoder.container(keyedBy: CodingKeys.self)
             try values.encode(machines, forKey: .machines)
             try values.encode(sessions, forKey: .sessions)
-            try values.encode(interactions, forKey: .interactions)
+            try values.encode(interactions.map { $0.strippingBotTitle() }, forKey: .interactions)
             try values.encodeIfPresent(assistant?.strippingLiveFields(), forKey: .assistant)
             try values.encodeIfPresent(managers, forKey: .managers)
             try values.encodeIfPresent(defaultManager, forKey: .defaultManager)

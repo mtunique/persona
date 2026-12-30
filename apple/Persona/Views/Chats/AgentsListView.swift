@@ -966,7 +966,8 @@ struct AgentsList: View {
         } else if let first = row.cards.first {
             if compact {
                 agentNavigationLink(first.sessionKey) {
-                    CompactInteractionRow(interaction: first, machine: machine(first.machineRef)?.title, more: row.cards.count - 1)
+                    CompactInteractionRow(interaction: first, machine: machine(first.machineRef)?.title, more: row.cards.count - 1,
+                                          sessionTitleOverride: first.botChatName(session(first.sessionKey)))
                 }
                 .listRowInsets(CompactList.rowInsets)
                 .accessibilityIdentifier("agents.interaction")

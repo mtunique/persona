@@ -121,6 +121,20 @@ struct BotHomeChatsTests {
         #expect(try recorded(named) == "Home", "its owner's name for it")
     }
 
+    /// What a launch shows before the server answers names no bot's chat by its card: the server may have taken the title back
+    /// since (#50596). Its session's row and every other card come back as they were.
+    @Test func aSavedCardOfABotKeepsNoTitle() throws {
+        func card(_ bot: String) throws -> Interaction {
+            try JSON.decoder.decode(Interaction.self, from: Data((#"{"id":"c","machine_id":"studio","session_id":"s","session_title":"Paint","kind":"question","questions":[],"created_at":"2026-12-30T01:00:01.000000001Z""# + bot + "}").utf8))
+        }
+        let row = try session("s", state: "needs_you", bot: botJSON(home: false))
+        let asked = try card(#","bot":{"id":"bot-1","name":"Research bot"}"#), plain = try card("")
+        let saved = SnapshotStore.DevSnapshot(machines: [], sessions: [row], interactions: [asked, plain])
+        let back = try JSON.decoder.decode(SnapshotStore.DevSnapshot.self, from: JSON.encoder.encode(saved))
+        #expect(back.interactions.map(\.sessionTitle) == [nil, "Paint"] && back.interactions[0].bot == asked.bot)
+        #expect(back.interactions[0].createdAtWire == asked.createdAtWire && back.sessions.map(\.title) == [row.title])
+    }
+
     @Test func absentAndMalformedBotValuesReadAsNoneWithoutDroppingSession() throws {
         let plain = try decodeSession(
             #"{"machine_id":"studio","session_id":"s-plain","title":"Plain","cwd":"/code/app","status":"idle","state":"idle"}"#

@@ -85,6 +85,24 @@ nonisolated enum BotChatName {
         guard own.isEmpty else { return own }
         return closed.map { $0 ? String(localized: "Earlier Chat [Bot Chat Name]") : String(localized: "New Chat [Bot Chat Name]") }
     }
+
+    /// Which of the bot's chats a card is from. `title` is the card's own: the server can keep a title from a card that the
+    /// chat's `row` has, and take it back while the card waits (#50596). So it is never filled in from the row, which says
+    /// only whether the chat is Home now, has a name at all, and is closed.
+    static func asking(title: String?, bot: SessionBot, row: Session?) -> String {
+        let now = row?.bot ?? bot, unnamed = bot.untitled || now.untitled
+        // Told while its chat was Home, a card is titled for that.
+        let own = unnamed || namesNothing(title) || (bot.home && !now.home) ? nil : title
+        // An open chat is a New Chat only when nobody has named it. One whose title is withheld is just another.
+        let closed = row.flatMap { $0.status == .offline ? true : unnamed ? false : nil }
+        return text(title: own, home: now.home, closed: closed) ?? String(localized: "Another Chat [Bot Chat Name]")
+    }
+
+    /// No title, or a stand-in for one: the server's `isGenericInteractionTitle`.
+    private static func namesNothing(_ title: String?) -> Bool {
+        let title = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["", ".", "persona", "claude code", "assistant"].contains(title)
+    }
 }
 
 extension Session {
@@ -108,12 +126,31 @@ extension Interaction {
     /// The bot that asks; nil on every other card and from an older hub.
     nonisolated var botName: String? { bot.flatMap { $0.name.isEmpty ? nil : $0.name } }
 
-    /// Which of the bot's chats asks, by `session`, the asking session's own row: a card keeps the title it was made with, a
-    /// replaced Home Chat's among them. Without one by the card, which does not tell a new chat from an earlier one: nil for a
-    /// chat nobody has named.
+    /// Which of the bot's chats asks (`BotChatName.asking`); nil on every other card. `session` is the asking session's own
+    /// row, nil while no list has it.
     nonisolated func botChatName(_ session: Session?) -> String? {
         guard let bot, botName != nil else { return nil }
-        return session?.botChatName ?? BotChatName.text(title: bot.untitled ? nil : sessionTitle, home: bot.home, closed: nil)
+        return BotChatName.asking(title: sessionTitle, bot: bot, row: session)
+    }
+
+    /// The chat of a card shown away from it, by the chat's own `row`, whose title is the newer one; a card of a bot's chat
+    /// goes by its own title alone.
+    nonisolated func chatTitle(_ row: Session?) -> String {
+        if let bot = bot ?? row?.bot { return BotChatName.asking(title: sessionTitle, bot: bot, row: row) }
+        return row?.displayTitle ?? sessionTitle ?? ""
+    }
+
+    /// Without the title of a bot's chat: kept on disk, it would come back after the server has taken it from the card (#50596).
+    nonisolated func strippingBotTitle() -> Interaction {
+        guard bot != nil else { return self }
+        var copy = self
+        copy.sessionTitle = nil
+        return copy
+    }
+
+    /// The bot and which of its chats asks, where nothing else beside the card names the bot.
+    nonisolated func botLine(_ session: Session?) -> String? {
+        botChatName(session).flatMap { chat in botName.map { $0 + " · " + chat } }
     }
 
     /// "Question in Paint", under a bot's question or approval in a list.

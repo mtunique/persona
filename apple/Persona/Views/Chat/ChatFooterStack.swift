@@ -859,13 +859,13 @@ extension ChatView {
     /// A bot's says which of its chats asked (#50237).
     static func sideCardSource(_ side: SessionKey, _ ix: Interaction, _ model: AppModel) -> String {
         if let place = ix.botPlace(model.session(ix.sessionKey)) { return place }
-        let title = model.session(side)?.displayTitle ?? ix.sessionTitle ?? ""
+        let title = ix.chatTitle(model.session(side))
         return String(localized: "From Side Session · \(title)")
     }
 
     /// "From conversation “<title>”": the line a cross-conversation card carries when folded under Main.
     static func conversationCardSource(_ ix: Interaction, _ model: AppModel) -> String? {
-        let title = (model.session(ix.sessionKey)?.displayTitle ?? ix.sessionTitle ?? "")
+        let title = ix.chatTitle(model.session(ix.sessionKey))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
         return String(localized: "From conversation “\(title)” [Message Source]")
