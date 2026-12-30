@@ -218,6 +218,8 @@ func (d *decision) CanonicalURL() string {
 	host := d.host
 	if d.port != "" {
 		host = net.JoinHostPort(host, d.port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
 	u.Host = host
 	return u.String()
@@ -462,4 +464,37 @@ func allDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// CheckAddr applies the metadata and private-network policy to one resolved IP address. It is the network-level
+// guard a forwarding proxy runs on the address it is about to connect to (net.Dialer.Control), so a DNS answer that
+// changed after Validate, or a redirect the browser followed, is still refused before any TCP connection is made.
+// Cloud metadata addresses are refused regardless of allowPrivate.
+func CheckAddr(addr netip.Addr, allowPrivate bool) error {
+	if !addr.IsValid() {
+		return ErrPrivateBlocked
+	}
+	if addr.Is4In6() {
+		addr = addr.Unmap()
+	}
+	switch {
+	case isMetadataAddr(addr):
+		return ErrMetadataBlocked
+	case isPrivateishAddr(addr) && !allowPrivate:
+		return ErrPrivateBlocked
+	}
+	return nil
+}
+
+// MethodError maps a Validate or CheckAddr failure to the stable link routing code the hub and node report.
+func MethodError(err error) string {
+	switch {
+	case errors.Is(err, ErrMetadataBlocked):
+		return "link_metadata_blocked"
+	case errors.Is(err, ErrPrivateBlocked):
+		return "link_private_network_blocked"
+	case errors.Is(err, ErrInvalidURL):
+		return "link_url_invalid"
+	}
+	return ""
 }

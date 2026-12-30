@@ -84,6 +84,11 @@ func TestLinkRoutingConfigValidation(t *testing.T) {
 		{"bad default action", `{"revision":0,"default_action":"weird","rules":[]}`, "link_routing_invalid"},
 		{"bad regex", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"ask","host_pattern":"["}]}`, "link_routing_invalid"},
 		{"machine rule without target", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"open_machine"}]}`, "link_routing_invalid"},
+		{"in-app mode without target", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"open_machine","open_mode":"in_app"}]}`, "link_routing_invalid"},
+		{"in-app mode on ask", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"ask","target_machine_id":"mac","open_mode":"in_app"}]}`, "link_routing_invalid"},
+		{"open mode on open_local", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"open_local","open_mode":"browser"}]}`, "link_routing_invalid"},
+		{"unknown open mode", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"open_machine","target_machine_id":"mac","open_mode":"weird"}]}`, "link_routing_invalid"},
+		{"removed open_in_app action", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"open_in_app","target_machine_id":"mac"}]}`, "link_routing_invalid"},
 		{"session without source", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"ask","session_id":"s1"}]}`, "link_routing_invalid"},
 		{"duplicate ids", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"ask"},{"id":"r","action":"ask"}]}`, "link_routing_invalid"},
 		{"whitespace in machine id", `{"revision":0,"default_action":"open_local","rules":[{"id":"r","action":"ask","source_machine_id":"m 1"}]}`, "link_routing_invalid"},
@@ -228,5 +233,14 @@ func TestLinkRoutingUnicodeAndPOSIXClassesRejected(t *testing.T) {
 		if err := validateHostPatternSubset(pattern); err == nil {
 			t.Fatalf("pattern %q should be rejected", pattern)
 		}
+	}
+}
+
+func TestLinkRoutingInAppRuleAccepted(t *testing.T) {
+	_, _, h := newLinkRoutingMux(t)
+	body := `{"revision":0,"default_action":"open_local","rules":[{"id":"r_app","action":"open_machine","open_mode":"in_app","target_machine_id":"macbook","host_pattern":"^docs\\.example\\.com$","allow_private_network":true}]}`
+	rec := serveLink(t, h, "PUT", "/api/v1/link-routing/config", body, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"action":"open_machine"`) || !strings.Contains(rec.Body.String(), `"open_mode":"in_app"`) || !strings.Contains(rec.Body.String(), `"target_machine_id":"macbook"`) {
+		t.Fatalf("in-app rule: %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -193,6 +194,22 @@ func TestCanonicalURLNormalizesUnicodeDots(t *testing.T) {
 	}
 	if got := d.CanonicalURL(); got != "http://face.cafe/path?q=1#f" {
 		t.Fatalf("canonical URL = %q", got)
+	}
+}
+
+func TestCanonicalURLKeepsIPv6Brackets(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://[fd12::1]/path?q=1#f":    "http://[fd12::1]/path?q=1#f",
+		"http://[fd12::1]:8443/path":     "http://[fd12::1]:8443/path",
+		"http://[::ffff:127.0.0.1]/path": "http://[::ffff:127.0.0.1]/path",
+	} {
+		d, err := Validate(raw, true)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if got := d.CanonicalURL(); got != want {
+			t.Fatalf("canonical URL for %s = %q, want %q", raw, got, want)
+		}
 	}
 }
 
@@ -404,4 +421,36 @@ func TestValidatePropertyInvariants(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCheckAddr(t *testing.T) {
+	mustParse := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	for _, tc := range []struct {
+		addr         string
+		allowPrivate bool
+		want         error
+	}{
+		{"93.184.216.34", false, nil},
+		{"10.0.0.5", false, ErrPrivateBlocked},
+		{"10.0.0.5", true, nil},
+		{"127.0.0.1", false, ErrPrivateBlocked},
+		{"::1", false, ErrPrivateBlocked},
+		{"100.64.0.1", false, ErrPrivateBlocked},
+		{"169.254.1.1", false, ErrPrivateBlocked},
+		{"169.254.169.254", false, ErrMetadataBlocked},
+		{"169.254.169.254", true, ErrMetadataBlocked},
+		{"100.100.100.200", true, ErrMetadataBlocked},
+		{"fd00:ec2::254", true, ErrMetadataBlocked},
+		{"::ffff:169.254.169.254", true, ErrMetadataBlocked},
+	} {
+		if err := CheckAddr(mustParse(tc.addr), tc.allowPrivate); !errors.Is(err, tc.want) {
+			t.Errorf("CheckAddr(%s, %v) = %v, want %v", tc.addr, tc.allowPrivate, err, tc.want)
+		}
+	}
+	if !errors.Is(CheckAddr(netip.Addr{}, false), ErrPrivateBlocked) {
+		t.Error("invalid address must fail closed")
+	}
+	if got := MethodError(ErrMetadataBlocked); got != "link_metadata_blocked" {
+		t.Errorf("MethodError(metadata) = %q", got)
+	}
 }
