@@ -103,7 +103,7 @@ struct PersonalAgentListView: View {
                             Text(g.label)
                             Spacer()
                             if g.id == "waiting" {
-                                CountBadge(count: g.sessions.count, look: .needs, label: StateName.count(.needsYou, g.sessions.count))
+                                Text("\(g.sessions.count)").monospacedDigit().foregroundStyle(StatusPalette.needsYou.text)
                             } else if list.page?.paged != true, g.unread > 0 {
                                 Text("\(g.unread)").monospacedDigit()
                             }

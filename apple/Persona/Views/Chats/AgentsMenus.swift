@@ -634,7 +634,12 @@ struct AgentsPersonalHeading: View {
                             .foregroundStyle(Color.secondary)
                             .contentTransition(.numericText(value: Double(count)))
                     }
-                    CountBadge(count: waiting, look: .needs)
+                    if waiting > 0 {
+                        Text(StateName.count(.needsYou, waiting))
+                            .font(compact ? CompactList.metaStrong : Theme.Font.labelHeavy)
+                            .foregroundStyle(StatusPalette.needsYou.text)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: Theme.Space.xs)
                 ThemedIcon(Theme.Icon.forward)

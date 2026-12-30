@@ -46,20 +46,6 @@ struct BotChatWatcher: View {
     }
 }
 
-/// ⋯'s way to the bot's chats, there once the layout shows it and the server lists them.
-struct BotChatsMenuItem: View {
-    @Environment(AppModel.self) private var model
-    let key: SessionKey
-    let ui: BotChatsUI
-
-    var body: some View {
-        if BotDirectory.shared.target(BotAddress(model.session(key))) != nil {
-            Button { ui.showsChats = true } label: { Label("Bot Chats", systemImage: Theme.Icon.agentChat).lineLimit(1) }
-                .accessibilityIdentifier("chat-bot-chats")
-        }
-    }
-}
-
 /// The avatar in a chat's header: the bot's own, as its row has it, else the coding Agent's.
 struct ChatHeaderAvatar: View {
     let session: Session
@@ -87,11 +73,11 @@ struct BotHomeNotice: View {
             NoticeBanner(text: String(localized: "\(session.botName ?? String(localized: "Bot")) has a new Home Chat. What you write here stays in this chat."),
                          tone: .neutral, symbol: Theme.Icon.personalAgents, dismiss: { BotHomes.shared.stay(bot) }) {
                 if let home = home(of: bot) {
-                    Button("Go to Home Chat") {
+                    let recover = {
                         Haptics.tap()
                         open(home)
                     }
-                    .accessibilityIdentifier("bot-home-moved.open")
+                    Button("Go to Home Chat", action: recover).accessibilityIdentifier("bot-home-moved.open")
                 }
             }
             .accessibilityIdentifier("bot-home-moved")
@@ -106,7 +92,8 @@ struct BotHomeNotice: View {
     }
 }
 
-/// One bot's chats: its Home Chat, the others, and folded its automatic runs and closed chats; at the foot, a new one.
+/// One bot's chats, to pick one: its Home Chat with a new one under it, the others, and folded its automatic runs and
+/// closed chats.
 struct BotChatsSheet: View {
     @Environment(AppModel.self) private var model
     let bot: BotAddress
@@ -115,38 +102,42 @@ struct BotChatsSheet: View {
     let ui: BotChatsUI
     let open: (SessionKey) -> Void
     @State private var chats = BotChatsModel()
+    @State private var pick: Pick?
     @State private var showsAutomatic = false
     @State private var showsClosed = false
 
+    private enum Pick: Hashable { case chat(BotChat), new }
     /// What makes the list worth reading again while it is open: another Home Chat, or a question come or gone.
     private struct Trigger: Hashable { var target: BotChatTarget?; var home: String?; var waiting: [BotWaiting] }
 
     var body: some View {
         let row = BotDirectory.shared.row(bot)
         let target = BotDirectory.shared.target(bot)
+        let retry = {
+            Haptics.tap()
+            Task { await load(target) }
+        }
         NavigationStack {
-            List {
+            List(selection: $pick) {
                 if let failure = chats.failure {
                     Section {
                         NoticeBanner(text: String(localized: "Couldn't refresh the chats: \(failure)"), tone: .danger) {
-                            Button("Try Again") { reload(target) }.accessibilityIdentifier("bot-chats.reload")
+                            Button("Try Again", action: retry).accessibilityIdentifier("bot-chats.reload")
                         }
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                     }
                 }
-                if let sections = chats.sections {
-                    list(sections, waiting: row?.bot?.waiting ?? [])
-                }
+                if let sections = chats.sections { list(sections, waiting: row?.bot?.waiting ?? []) }
             }
             .themedPage()
             .overlay { if chats.sections == nil, chats.loading { ProgressView() } }
             .refreshable { await load(target) }
-            .safeAreaInset(edge: .bottom, spacing: Theme.Space.flush) { if chats.canStart { newChat } }
             .navigationTitle(String(localized: "\(name)'s Chats"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { SheetClose { ui.showsChats = false } }
         }
+        .onChange(of: pick) { _, now in if let now { take(now) } }
         .task(id: Trigger(target: target, home: row?.bot?.sessionId, waiting: row?.bot?.waiting ?? [])) {
             await load(target)
             // A chat that has just opened on the computer is not in Persona's lists yet: look again a few times.
@@ -161,11 +152,15 @@ struct BotChatsSheet: View {
     }
 
     @ViewBuilder private func list(_ sections: BotChatList.Sections, waiting: [BotWaiting]) -> some View {
-        if chats.isEmpty {
-            Text("No chats yet [Bot Chats]").foregroundStyle(.secondary)
-        }
-        if !sections.home.isEmpty {
-            Section { ForEach(sections.home) { row($0, waiting: waiting) } }
+        Section {
+            ForEach(sections.home) { row($0, waiting: waiting) }
+            if chats.canStart { newChat } else if chats.isEmpty { Text("No chats yet [Bot Chats]").foregroundStyle(.secondary) }
+        } footer: {
+            if let failure = chats.workFailure {
+                Text(failure).foregroundStyle(Theme.danger).accessibilityIdentifier("bot-chats.failure")
+            } else if chats.earlier == .unconfirmed, chats.work == nil {
+                Text("The last new chat wasn't confirmed. Trying again won't start a second one.")
+            }
         }
         if !sections.other.isEmpty {
             Section("Other Chats [Bot Chats]") { ForEach(sections.other) { row($0, waiting: waiting) } }
@@ -189,44 +184,30 @@ struct BotChatsSheet: View {
     }
 
     private func row(_ chat: BotChat, waiting: [BotWaiting]) -> some View {
-        let key = bot.key(chat.sessionId)
-        return Button {
-            pick(chat)
-        } label: {
-            BotChatRow(chat: chat, name: BotChatName.text(title: chat.title, home: chat.home, bot: name),
-                       asks: waiting.filter { $0.sessionId != nil && $0.sessionId == chat.sessionId },
-                       current: key == current, opening: chats.work == .opening(chat.id))
-        }
-        .buttonStyle(.plain)
-        .disabled(!chat.way.works || chats.work != nil)
-        .accessibilityAddTraits(key == current ? .isSelected : [])
-        .accessibilityIdentifier("bot-chat")
+        let isCurrent = bot.key(chat.sessionId) == current
+        return BotChatRow(chat: chat, name: BotChatName.text(title: chat.title, home: chat.home, bot: name),
+                          asks: waiting.filter { $0.sessionId != nil && $0.sessionId == chat.sessionId },
+                          current: isCurrent, opening: chats.work == .opening(chat.id))
+            .tag(Pick.chat(chat))
+            .selectionDisabled(!chat.way.works || chats.work != nil)
+            .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
+            .accessibilityIdentifier("bot-chat")
     }
 
+    /// Under the Home Chat, as a list of folders has its New Folder.
     private var newChat: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            if let failure = chats.workFailure {
-                Text(failure).font(Theme.Font.caption).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("bot-chats.failure")
-            }
-            if chats.earlier == .unconfirmed, chats.work == nil {
-                Text("The last new chat wasn't confirmed. Trying again won't start a second one.")
-                    .font(Theme.Font.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Button(action: start) {
-                HStack(spacing: Theme.Space.s) {
-                    if chats.work == .starting { ProgressView().controlSize(.small) }
-                    Text(startTitle).lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .themedButton(prominent: true)
-            .disabled(chats.work != nil)
-            .accessibilityIdentifier("bot-chats.new")
+        HStack(spacing: Theme.Space.s) {
+            if chats.work == .starting { ProgressView().controlSize(.small) } else { ThemedIcon(Theme.Icon.add) }
+            Text(startTitle).lineLimit(1)
         }
-        .padding(.horizontal, Theme.Space.l)
-        .padding(.vertical, Theme.Space.m)
-        .background(Theme.groupedPage)
+        .foregroundStyle(Theme.accent)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+        .tag(Pick.new)
+        .selectionDisabled(chats.work != nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("bot-chats.new")
     }
 
     private var startTitle: String {
@@ -242,28 +223,20 @@ struct BotChatsSheet: View {
         await chats.load(target, api: api)
     }
 
-    private func reload(_ target: BotChatTarget?) {
+    private func take(_ picked: Pick) {
+        guard let api = model.api(bot.group) else { pick = nil; return }
         Haptics.tap()
-        Task { await load(target) }
-    }
-
-    private func pick(_ chat: BotChat) {
-        guard let api = model.api(bot.group) else { return }
-        Haptics.tap()
-        Task { go(await chats.open(chat, api: api)) }
-    }
-
-    private func start() {
-        guard let api = model.api(bot.group) else { return }
-        Haptics.tap()
-        Task { go(await chats.start(api: api)) }
-    }
-
-    /// Only while the sheet still stands: closed meanwhile, the chat is there to open later and takes nobody away.
-    private func go(_ next: SessionKey?) {
-        guard let next, ui.showsChats else { return }
-        ui.showsChats = false
-        if next != current { open(next) }
+        Task {
+            let next = switch picked {
+            case .chat(let chat): await chats.open(chat, api: api)
+            case .new: await chats.start(api: api)
+            }
+            pick = nil // the same row can be picked again
+            // Only while the sheet still stands: closed meanwhile, the chat is there to open later and takes nobody away.
+            guard let next, ui.showsChats else { return }
+            ui.showsChats = false
+            if next != current { open(next) }
+        }
     }
 }
 

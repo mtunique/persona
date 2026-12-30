@@ -1693,7 +1693,10 @@ struct ChatView: View {
         }
         if style == .dev, let host { hostedMenuItems(host) }
         if style == .dev, let session {
-            if host == nil, session.isBot, botChatsInMore { BotChatsMenuItem(key: key, ui: botUI) }
+            if headerVisibility(.botChats) == .more, showsBotChats {
+                Button { botUI.showsChats = true } label: { Label("Bot Chats", systemImage: Theme.Icon.agentChat).lineLimit(1) }
+                    .accessibilityIdentifier("chat-bot-chats")
+            }
             if headerVisibility(.overview) == .more, model.connection.shown == .online {
                 Button { overviewUI.openOverview() } label: {
                     Label("Session overview [Session Overview]", systemImage: Theme.Icon.info)
@@ -2027,26 +2030,21 @@ struct ChatView: View {
     /// The title keeps its native position and Share lives in the More menu. One additional pin fits beside them.
     var pinnedAgentAction: ConversationHeaderPlacement? {
         guard style == .dev, let session, let placements = conversationPlacements else { return nil }
+        // The one pin a bot's chat has room for is its chats' where the user pinned them; the others are in ⋯ as well.
+        if placements.visibility(of: ConversationHeaderPlacement.botChats.id) == .pinned, showsBotChats { return .botChats }
         return placements.entries.lazy.filter { $0.visibility == .pinned }
             .compactMap { ConversationHeaderPlacement(rawValue: $0.id.rawValue) }.first { action in
                 switch action {
                 case .files: self.panes.contains(.files) && self.pane != .files
                 case .rename: session.canRename
                 case .terminal: session.canTerminal
-                case .botChats: host == nil && BotDirectory.shared.target(BotAddress(session)) != nil
-                case .overview, .newChat, .share, .knowledge, .find, .contextDetails, .runHistory: false
+                case .botChats, .overview, .newChat, .share, .knowledge, .find, .contextDetails, .runHistory: false
                 }
             }
     }
 
-    /// Bot Chats is in ⋯ where the layout puts it there, and where another pin already took the header's one place.
-    var botChatsInMore: Bool {
-        switch headerVisibility(.botChats) {
-        case .more: true
-        case .pinned: pinnedAgentAction != .botChats
-        default: false
-        }
-    }
+    /// Bot Chats is offered in a bot's own chat, once the server says it lists that bot's chats.
+    var showsBotChats: Bool { host == nil && BotDirectory.shared.target(BotAddress(session)) != nil }
 
     @ViewBuilder func pinnedAgentShortcut(compact: Bool) -> some View {
         if let action = pinnedAgentAction {
