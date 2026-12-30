@@ -103,14 +103,12 @@ nonisolated extension PersonalAgentSession {
         return SessionKey(group: group, machineID: bot.machineId, sessionID: session.rawValue)
     }
 
-    /// The bot's Home Chat, when that is where an answer to the question `chat` asked goes: the chat was closed with the
-    /// question open, as one is that was Home until the bot got another, and only an open chat takes its own answers. The
-    /// hub says so of that very chat (`BotWaiting.closed`); nil whenever it does not, or the Home Chat is not known yet.
-    /// `live`: the chat's own session runs. Writing in a closed chat opens it again, and its answers with it: its session
-    /// shows that within a second or two, the bot's row only after twenty and more.
-    func answers(askedIn chat: SessionKey, live: Bool, group: String) -> SessionKey? {
-        guard !live, let home = botChat(group: group), home != chat,
-              bot?.waiting.contains(where: { $0.closed && !$0.terminalOnly && self.chat(asking: $0, group: group) == chat }) == true else { return nil }
+    /// The bot's Home Chat, when that is where the answer to a question of `chat`'s goes. The bot's computer decides as the
+    /// answer reaches it: an open chat takes its own, for a closed one the Home Chat does. `status`: of `chat`'s own row, from
+    /// the same look at Orca; `offline` is closed and nothing else is. What the bot's row says of it (`BotWaiting.closed`)
+    /// and where the chat is folded only follow. Nil too while the Home Chat is not known.
+    func answers(askedIn chat: SessionKey, status: SessionStatus, group: String) -> SessionKey? {
+        guard status == .offline, let home = botChat(group: group), home != chat, home.machineRef == chat.machineRef else { return nil }
         return home
     }
 

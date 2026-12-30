@@ -67,7 +67,7 @@ def chats(entry):
     if key != KEY:
         return out
     if STATE["home"]:
-        out.append({"chatId": "home-before", "sessionId": bots.chat_of(key), "title": "Home", "lastActiveMs": now() - 60_000})
+        out.append({"chatId": "home-before", "sessionId": bots.chat_of(key), "lastActiveMs": now() - 60_000})
     out += [{"chatId": sid, "sessionId": sid, "lastActiveMs": at} for sid, at in STATE["made"].items()]
     return out + [
         {"chatId": "branch", "sessionId": BRANCH, "title": "Launch week plan", "lastActiveMs": now() - 120_000},
@@ -134,12 +134,12 @@ def reopen(h, req):
 
 
 def move_home():
-    """Release bot gets a new Home Chat, as the computer's New Home does; the old one is titled "Home" from then on."""
+    """Release bot gets a new Home Chat, as the computer's New Home does; the old one is titled "Home" from then on, Orca's word and no name."""
     entry = next(b for b in bots.BOTS if b[0] == KEY)
     STATE["home"] = "b0755000-0000-4000-b000-000000000001"
     for s in HUB.SESSIONS:
         if s["session_id"] == bots.chat_of(KEY):
-            s.update(title="Home", bot={**s["bot"], "home": False}, rev=s.get("rev", 0) + 1)
+            s.update(title="Home", bot={**s["bot"], "home": False, "untitled": True}, rev=s.get("rev", 0) + 1)
     session(entry, STATE["home"], entry[1], home=True)
     HUB.broadcast({"type": "sessions", "machine_id": entry[2], "sessions": [s for s in HUB.SESSIONS if s["machine_id"] == entry[2]]})
     bots.changed(KEY)

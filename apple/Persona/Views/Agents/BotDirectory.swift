@@ -94,9 +94,9 @@ import PersonaWire
 }
 
 /// Where the open question of a closed chat is answered: in the bot's Home Chat, for as long as the chat stays closed.
-/// Writing in it opens it again, and its answers stay in it from then on, while the chat's row says so a second or more later
-/// and the bot's row half a minute. So the rows only tell when it is worth asking. What the page says was asked of the bot's
-/// computer after the last message from here, and is gone the moment another one leaves.
+/// Writing in it opens it again, and its answers stay in it from then on, while the chat's row says so a second or more
+/// later. So the row only tells when it is worth asking. What the page says was asked of the bot's computer after the last
+/// message from here, and is gone the moment another one leaves.
 @MainActor @Observable final class BotAnswerPlace {
     nonisolated struct Question: Hashable, Sendable {
         let chat: SessionKey
@@ -107,9 +107,9 @@ import PersonaWire
 
         /// Nil where there is nothing to ask: an open chat takes its own answers, and one that a message from here is on its
         /// way to, or may have reached, may be open by now. `held`: the hub keeps a message for it and sends that by itself.
-        init?(_ chat: SessionKey, live: Bool, row: PersonalAgentSession?, group: String, pending: [PendingMessage], held: Bool, after: UUID?) {
+        init?(_ chat: SessionKey, status: SessionStatus, row: PersonalAgentSession?, group: String, pending: [PendingMessage], held: Bool, after: UUID?) {
             guard !held, !pending.contains(where: \.mayReachChat),
-                  let home = row?.answers(askedIn: chat, live: live, group: group), let target = row?.botChatTarget(group: group) else { return nil }
+                  let home = row?.answers(askedIn: chat, status: status, group: group), let target = row?.botChatTarget(group: group) else { return nil }
             self.chat = chat
             self.home = home
             self.target = target

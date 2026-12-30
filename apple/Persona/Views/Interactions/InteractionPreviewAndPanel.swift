@@ -91,8 +91,14 @@ extension Interaction {
         return session.agentLabel
     }
 
-    /// The line under a card's title in a list: its session's title; a sessionless card says where it comes from.
+    /// The line under a card's title in a list: its session's title; a sessionless card says where it comes from. A bot's
+    /// says which of its chats asks (#50237), by the caller's name for it from the session's own row when it has one.
     func placeLine(machine: String?, sessionTitleOverride: String? = nil) -> String {
+        if botName != nil {
+            let chat = sessionTitleOverride ?? botChatName(nil)
+            if requestHomeKey != sessionKey, let chat { return botPlace(in: chat) }
+            return [chat, machine].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         if requestHomeKey != sessionKey {
             let title = sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if foldedAs == SideFold.side || foldedSide != nil, !title.isEmpty {
@@ -105,7 +111,7 @@ extension Interaction {
             return String(localized: "From subagent · \(name)")
         }
         let mark = (agentLabelHint ?? "").isEmpty ? String(localized: "Script") : nil
-        let parts: [String?] = isSessionless ? [mark, sessionlessPlace, machine] : [botChatName ?? sessionTitleOverride ?? sessionTitle, machine]
+        let parts: [String?] = isSessionless ? [mark, sessionlessPlace, machine] : [sessionTitleOverride ?? sessionTitle, machine]
         return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

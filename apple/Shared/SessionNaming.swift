@@ -62,7 +62,7 @@ extension Session {
 
     /// Main row title in full-window Agent search (`AssistantFullSearch`).
     nonisolated func fullSearchTitle(preferTab: Bool) -> String {
-        displayTabName(preferTab: preferTab) ?? (title.isEmpty ? URL(fileURLWithPath: cwd).lastPathComponent : title)
+        displayTabName(preferTab: preferTab) ?? untitledBotChat ?? (title.isEmpty ? URL(fileURLWithPath: cwd).lastPathComponent : title)
     }
 
     /// Secondary row detail in full-window Agent search (`AssistantFullSearch`), prepending a differing CLI title when
@@ -77,14 +77,13 @@ extension Session {
 
 /// Which of a bot's chats one is, said beside the bot's name wherever a chat or a question of its is shown (#50237).
 nonisolated enum BotChatName {
-    /// "Home Chat" for the bot's open Home Chat, else the chat's own title; a new one has none yet. One that was Home until
-    /// the bot got another keeps Orca's "Home" or the bot's name as its title, which would read as the current one, or has
-    /// none. `closed`: a question waits in it though it is closed, which only a former Home Chat's does.
-    static func text(title: String?, home: Bool, bot: String, closed: Bool = false) -> String {
+    /// "Home Chat" for the bot's open Home Chat, else the chat's own title. `title` is nil for a chat nobody has named, which
+    /// goes by whether it is closed; nil without that. A title is never compared: a chat may well be called "Home".
+    static func text(title: String?, home: Bool, closed: Bool?) -> String? {
         if home { return String(localized: "Home Chat") }
         let own = (title ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        if own.isEmpty, !closed { return String(localized: "New Chat [Bot Chat Name]") }
-        return own.isEmpty || own == bot || own == "Home" ? String(localized: "Earlier Home Chat") : own
+        guard own.isEmpty else { return own }
+        return closed.map { $0 ? String(localized: "Earlier Chat [Bot Chat Name]") : String(localized: "New Chat [Bot Chat Name]") }
     }
 }
 
@@ -94,8 +93,14 @@ extension Session {
 
     /// Which of its bot's chats this is; nil for every other session.
     nonisolated var botChatName: String? {
-        guard let bot, let name = botName else { return nil }
-        return BotChatName.text(title: title, home: bot.home, bot: name)
+        guard let bot, botName != nil else { return nil }
+        return BotChatName.text(title: bot.untitled ? nil : title, home: bot.home, closed: status == .offline)
+    }
+
+    /// What a chat nobody has named goes by in a list, in place of Orca's word for it; nil for every other session.
+    nonisolated var untitledBotChat: String? {
+        guard let bot, bot.untitled else { return nil }
+        return BotChatName.text(title: nil, home: bot.home, closed: status == .offline)
     }
 }
 
@@ -103,15 +108,18 @@ extension Interaction {
     /// The bot that asks; nil on every other card and from an older hub.
     nonisolated var botName: String? { bot.flatMap { $0.name.isEmpty ? nil : $0.name } }
 
-    /// Which of the bot's chats asks.
-    nonisolated var botChatName: String? {
-        guard let bot, let name = botName else { return nil }
-        return BotChatName.text(title: sessionTitle, home: bot.home, bot: name)
+    /// Which of the bot's chats asks, by `session`, the asking session's own row: a card keeps the title it was made with, a
+    /// replaced Home Chat's among them. Without one by the card, which does not tell a new chat from an earlier one: nil for a
+    /// chat nobody has named.
+    nonisolated func botChatName(_ session: Session?) -> String? {
+        guard let bot, botName != nil else { return nil }
+        return session?.botChatName ?? BotChatName.text(title: bot.untitled ? nil : sessionTitle, home: bot.home, closed: nil)
     }
 
     /// "Question in Paint", under a bot's question or approval in a list.
-    nonisolated var botPlace: String? {
-        guard let chat = botChatName else { return nil }
-        return kind == .permission || kind == .plan ? String(localized: "Approval in \(chat)") : String(localized: "Question in \(chat)")
+    nonisolated func botPlace(_ session: Session?) -> String? { botChatName(session).map(botPlace(in:)) }
+
+    nonisolated func botPlace(in chat: String) -> String {
+        kind == .permission || kind == .plan ? String(localized: "Approval in \(chat)") : String(localized: "Question in \(chat)")
     }
 }

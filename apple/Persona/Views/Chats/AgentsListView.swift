@@ -1201,6 +1201,7 @@ struct AgentsList: View {
 
     func interactionSessionTitleOverride(for ix: Interaction) -> String? {
         guard !ix.isSessionless, let s = session(ix.sessionKey) else { return nil }
+        if let chat = ix.botChatName(s) { return chat }
         return s.displayTabName(preferTab: model.prefersHerdrTabName(for: s))
     }
 

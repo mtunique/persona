@@ -92,6 +92,19 @@ struct BotHomeChatsTests {
         #expect(sideRoundTrip.bot == side.bot)
     }
 
+    /// `untitled` (#50238): nobody named the chat, so the word Orca shows for one is in no list, and stays what the wire says.
+    @Test func aChatNobodyNamedIsNotListedUnderOrcasWordForIt() throws {
+        func chat(_ title: String, _ untitled: String, status: String = "idle") throws -> Session {
+            try decodeSession(#"{"machine_id":"studio","session_id":"s","title":"\#(title)","cwd":"/code/bot","status":"\#(status)","state":"idle","bot":{"id":"bot-1","name":"Research bot"\#(untitled)}}"#)
+        }
+        let new = try chat("Grok Chat", #","untitled":true"#), earlier = try chat("Home", #","untitled":true"#, status: "offline")
+        #expect(new.displayTitle == "新聊天" && earlier.displayTitle == "之前的聊天")
+        #expect(new.title == "Grok Chat" && new.fullSearchTitle(preferTab: false) == "新聊天")
+        #expect(new != (try chat("Grok Chat", "")), "named since: the row is drawn again")
+        #expect(try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(new)).bot?.untitled == true)
+        for title in ["Home", "Grok Chat"] { #expect(try chat(title, "").displayTitle == title && chat(title, #","untitled":3"#).displayTitle == title) }
+    }
+
     @Test func absentAndMalformedBotValuesReadAsNoneWithoutDroppingSession() throws {
         let plain = try decodeSession(
             #"{"machine_id":"studio","session_id":"s-plain","title":"Plain","cwd":"/code/app","status":"idle","state":"idle"}"#

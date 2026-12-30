@@ -1382,19 +1382,23 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
 }
 
 /// What Orca bot an Agent session belongs to (`Session.bot`, #42034): Orca's bot id, its name, and whether this
-/// session is the bot's open Home Chat (`home`). Absent on every other session and from older hubs.
+/// session is the bot's open Home Chat (`home`). Absent on every other session and from older hubs. `untitled` (#50238):
+/// nobody has named this chat, and its `title` is only the word Orca shows for one ("Home", "Grok Chat"). The hub alone
+/// tells: a chat its owner called "Home" is not untitled.
 /// A reference, so `Session` stays lean on Debug stacks (`MainPagesStackTests`).
 nonisolated final class SessionBot: Codable, Hashable, Sendable {
     let id: String
     let name: String
     let home: Bool
+    let untitled: Bool
 
-    enum CodingKeys: String, CodingKey { case id, name, home }
+    enum CodingKeys: String, CodingKey { case id, name, home, untitled }
 
-    init(id: String = "", name: String = "", home: Bool = false) {
+    init(id: String = "", name: String = "", home: Bool = false, untitled: Bool = false) {
         self.id = id
         self.name = name
         self.home = home
+        self.untitled = untitled
     }
 
     convenience init(from decoder: Decoder) throws {
@@ -1405,7 +1409,7 @@ nonisolated final class SessionBot: Codable, Hashable, Sendable {
         guard !id.isEmpty || !name.isEmpty || home else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "empty session bot"))
         }
-        self.init(id: id, name: name, home: home)
+        self.init(id: id, name: name, home: home, untitled: c.decodeLossyIfPresent(Bool.self, forKey: .untitled) ?? false)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1413,16 +1417,18 @@ nonisolated final class SessionBot: Codable, Hashable, Sendable {
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
         try c.encode(home, forKey: .home)
+        if untitled { try c.encode(untitled, forKey: .untitled) }
     }
 
     static func == (lhs: SessionBot, rhs: SessionBot) -> Bool {
-        lhs === rhs || (lhs.id == rhs.id && lhs.name == rhs.name && lhs.home == rhs.home)
+        lhs === rhs || (lhs.id == rhs.id && lhs.name == rhs.name && lhs.home == rhs.home && lhs.untitled == rhs.untitled)
     }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
         hasher.combine(name)
         hasher.combine(home)
+        hasher.combine(untitled)
     }
 }
 
@@ -2178,7 +2184,7 @@ extension Session {
         return name
     }
 
-    nonisolated var displayTitle: String { title.isEmpty || title == "Claude Code" ? folderName : title }
+    nonisolated var displayTitle: String { untitledBotChat ?? (title.isEmpty || title == "Claude Code" ? folderName : title) }
     /// The line a list row shows under the title: why it waits for you when its host says so, what it concluded or
     /// waits for once the hub triaged its turn (`workLine`), else the last words; Awaiting Reply's question first unless
     /// it is muted (`replyLine`).

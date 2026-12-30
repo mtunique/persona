@@ -63,22 +63,20 @@ import PersonaWire
         #expect(questions.map(\.terminalOnly) == [false, true])
     }
 
-    /// Orca gives the open questions of a replaced Home Chat to the new one: the hub lists such a chat closed, and only an open
-    /// chat takes its own answers. What is not said for certain is not claimed.
+    /// The asking chat's own row says whether it is closed, and only that decides (#50238): the bot's row and the fold follow it.
     @Test func aClosedChatsQuestionIsAnsweredInTheHomeChatAndOnlyThatOne() throws {
-        let home = SessionKey(machineID: "m1", sessionID: "home1"), old = SessionKey(machineID: "m1", sessionID: "old1")
-        let row = try session(Self.waiting)
-        #expect(row.answers(askedIn: old, live: false, group: "") == home)
-        #expect(row.answers(askedIn: old, live: true, group: "") == nil, "written in since, it is open again, whatever the row still says")
-        #expect(row.answers(askedIn: SessionKey(machineID: "m1", sessionID: "side1"), live: false, group: "") == nil, "an open branch answers itself")
-        #expect(row.answers(askedIn: home, live: false, group: "") == nil && row.answers(askedIn: SessionKey(machineID: "m1", sessionID: "other"), live: false, group: "") == nil)
-        #expect(row.answers(askedIn: SessionKey(machineID: "m2", sessionID: "old1"), live: false, group: "") == nil, "another computer's")
-        #expect(row.answers(askedIn: old, live: false, group: "g2") == nil, "another hub's")
-        let unsure = [Self.waiting.replacingOccurrences(of: #""sessionId":"home1","#, with: ""), // no list has the new Home Chat yet
-                      Self.waiting.replacingOccurrences(of: #","closed":true"#, with: ""),
-                      Self.waiting.replacingOccurrences(of: #""closed":true"#, with: #""closed":true,"terminalOnly":true"#), // Orca takes it
-                      #"{"botId":"b-1","machineId":"m1","sessionId":"home1","status":"needs_you","needsYou":1}"#] // an older hub
-        for bot in unsure { #expect(try session(bot).answers(askedIn: old, live: false, group: "") == nil, "\(bot)") }
+        let row = try session(Self.waiting), side = SessionKey(machineID: "m1", sessionID: "side1")
+        #expect(row.answers(askedIn: Self.old, status: .offline, group: "") == Self.home)
+        for open in [SessionStatus.idle, .working, .blocked, .done, .unknown] {
+            #expect(row.answers(askedIn: Self.old, status: open, group: "") == nil, "\(open), though the bot's row still says closed")
+            #expect(row.answers(askedIn: side, status: open, group: "") == nil, "an open branch answers itself")
+        }
+        #expect(row.answers(askedIn: side, status: .offline, group: "") == Self.home, "closed, though the bot's row does not say so yet")
+        #expect(row.answers(askedIn: Self.home, status: .offline, group: "") == nil)
+        #expect(row.answers(askedIn: SessionKey(machineID: "m2", sessionID: "old1"), status: .offline, group: "") == nil, "another computer's, of the same ids")
+        #expect(row.answers(askedIn: Self.old, status: .offline, group: "g2") == nil, "another hub's")
+        #expect(try session(Self.waiting.replacingOccurrences(of: #""sessionId":"home1","#, with: "")).answers(askedIn: Self.old, status: .offline, group: "") == nil,
+                "no list has the new Home Chat yet")
     }
 
     // MARK: What the page says of an answer, around a message written on it
@@ -94,9 +92,9 @@ import PersonaWire
     private static let old = SessionKey(machineID: "m1", sessionID: "old1"), home = SessionKey(machineID: "m1", sessionID: "home1")
 
     /// The page of the closed chat, by rows that still say it is closed.
-    private func question(_ pending: [PendingMessage] = [], held: Bool = false, after: UUID? = nil, live: Bool = false,
+    private func question(_ pending: [PendingMessage] = [], held: Bool = false, after: UUID? = nil, status: SessionStatus = .offline,
                           chat: SessionKey = old, bot: String = waiting) throws -> BotAnswerPlace.Question? {
-        BotAnswerPlace.Question(chat, live: live, row: try session(bot), group: "", pending: pending, held: held, after: after)
+        BotAnswerPlace.Question(chat, status: status, row: try session(bot), group: "", pending: pending, held: held, after: after)
     }
 
     private static func chats(closed: Bool, home: String = "home1", bot: String = "b-1", machine: String = "m1") -> String {
@@ -131,7 +129,7 @@ import PersonaWire
         hub.on("GET", Self.path, json: Self.chats(closed: false))
         await place.ask(after, api: hub.client)
         #expect(place.home(after) == nil)
-        #expect(try question(after: sent, live: true) == nil, "the rows have it")
+        #expect(try question(after: sent, status: .working) == nil, "the rows have it")
     }
 
     /// A message that certainly never reached the chat left it closed, which the computer is asked again. Of two, one is enough.
@@ -182,10 +180,10 @@ import PersonaWire
     }
 
     @Test func otherChatsHaveNothingToAsk() throws {
-        #expect(try question(chat: SessionKey(machineID: "m1", sessionID: "side1")) == nil, "an open branch answers itself")
+        #expect(try question(status: .idle, chat: SessionKey(machineID: "m1", sessionID: "side1")) == nil, "an open branch answers itself")
         #expect(try question(chat: SessionKey(machineID: "m2", sessionID: "old1")) == nil, "another computer's bot, of the same name and ids")
         #expect(try question(bot: Self.waiting.replacingOccurrences(of: #""chatsAvailable":true,"#, with: "")) == nil, "a hub that lists no chats, or not yet")
-        #expect(BotAnswerPlace.Question(Self.old, live: false, row: nil, group: "", pending: [], held: false, after: nil) == nil)
+        #expect(BotAnswerPlace.Question(Self.old, status: .offline, row: nil, group: "", pending: [], held: false, after: nil) == nil)
     }
 
     @Test func anOddQuestionNeverCostsTheOthers() throws {

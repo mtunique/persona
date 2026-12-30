@@ -6,9 +6,9 @@ import PersonaWire
 /// A bot and which of its chats, wherever one is named (#50237): the chat's header, its cards in Agents and in the Inbox;
 /// and a chat asked for by name opens itself, whichever one its page was switched to. The scheme runs in zh-Hans.
 @MainActor struct BotChatNamesTests {
-    private func session(title: String, bot: String?) throws -> Session {
+    private func session(title: String, bot: String?, status: String = "idle") throws -> Session {
         let bot = bot.map { #","bot":"# + $0 } ?? ""
-        return try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"studio","session_id":"s1","title":"\#(title)","cwd":"/home/example/.orca/bots/helper","status":"idle","agent":"grok","space_kind":"orca","space_id":"w","space_name":"helper-folder"\#(bot)}"#.utf8))
+        return try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"studio","session_id":"s1","title":"\#(title)","cwd":"/home/example/.orca/bots/helper","status":"\#(status)","agent":"grok","space_kind":"orca","space_id":"w","space_name":"helper-folder"\#(bot)}"#.utf8))
     }
 
     private func card(_ kind: String, title: String, bot: String?, ask: String = "Roll **back** first?") throws -> Interaction {
@@ -25,12 +25,7 @@ import PersonaWire
         let parts = branch.chatSubtitleParts(machine: "Studio", tabShown: false, preferTab: false)
         #expect(parts.full == ["Blank sign-in page", "Studio"] && parts.short == ["Blank sign-in page"], "never the bot's own folder")
         #expect(try session(title: "Helper", bot: home).botChatName == "主聊天")
-        for title in ["Helper", "Home"] {
-            #expect(try session(title: title, bot: side).botChatName == "之前的主聊天", "a Home Chat that was replaced does not read as the current one")
-        }
         #expect(try session(title: "", bot: side).botChatName == "新聊天")
-        #expect(BotChatName.text(title: nil, home: false, bot: "Helper", closed: true) == "之前的主聊天", "closed with a question open, and without a name")
-        #expect(BotChatName.text(title: "Paint", home: false, bot: "Helper", closed: true) == "Paint")
         let plain = try session(title: "Fix", bot: nil)
         #expect(plain.botName == nil && plain.botChatName == nil)
         #expect(plain.chatSubtitleParts(machine: "Studio", tabShown: false, preferTab: false).full == ["Studio", "helper-folder"])
@@ -40,12 +35,37 @@ import PersonaWire
         let question = try card("question", title: "Blank sign-in page", bot: side)
         #expect(question.title == "Helper 在问你", "not the agent it runs")
         #expect(question.placeLine(machine: "Studio") == "Blank sign-in page · Studio")
-        #expect(question.botPlace == "在「Blank sign-in page」中提问")
-        #expect(try card("permission", title: "Helper", bot: home).botPlace == "在「主聊天」中等你批准")
+        #expect(question.botPlace(nil) == "在「Blank sign-in page」中提问")
+        #expect(try card("permission", title: "Helper", bot: home).botPlace(nil) == "在「主聊天」中等你批准")
         let plain = try card("question", title: "Fix", bot: nil)
-        #expect(plain.title.contains("Grok") && plain.botPlace == nil && plain.placeLine(machine: "Studio") == "Fix · Studio")
+        #expect(plain.title.contains("Grok") && plain.botPlace(nil) == nil && plain.placeLine(machine: "Studio") == "Fix · Studio")
         for odd in ["3", "{}", "null", #""x""#] { #expect(try card("question", title: "Fix", bot: odd).bot == nil, "\(odd)") }
         #expect(try JSON.decoder.decode(Interaction.self, from: JSON.encoder.encode(question)).bot == question.bot)
+    }
+
+    /// Only the hub tells whether anybody named a chat (#50238). Orca's word for one that nobody did is never shown as its name,
+    /// and the same word typed by its owner always is.
+    @Test func orcasWordForAnUnnamedChatIsNoNameAndTheOwnersIs() throws {
+        let unnamed = #"{"id":"b-1","name":"Helper","untitled":true}"#
+        for title in ["Home", "Grok Chat", "OMP Chat", "Helper"] {
+            #expect(try session(title: title, bot: unnamed).botChatName == "新聊天", "\(title)")
+            #expect(try session(title: title, bot: unnamed, status: "offline").botChatName == "之前的聊天", "\(title)")
+            for bot in [side, #"{"id":"b-1","name":"Helper","untitled":false}"#, #"{"id":"b-1","name":"Helper","untitled":"x"}"#] {
+                #expect(try session(title: title, bot: bot, status: "offline").botChatName == title, "named so, or by an older hub")
+                #expect(try card("question", title: title, bot: bot).botPlace(nil) == "在「\(title)」中提问")
+            }
+            let asks = try card("question", title: title, bot: unnamed)
+            #expect(asks.botPlace(try session(title: title, bot: unnamed)) == "在「新聊天」中提问")
+            #expect(asks.botPlace(try session(title: title, bot: unnamed, status: "offline")) == "在「之前的聊天」中提问")
+            #expect(asks.botPlace(nil) == nil && asks.placeLine(machine: "Studio") == "Studio", "without its row neither is claimed, nor Orca's word shown")
+            #expect(asks.placeLine(machine: "Studio", sessionTitleOverride: "之前的聊天") == "之前的聊天 · Studio")
+        }
+        #expect(try session(title: "Helper", bot: #"{"id":"b-1","name":"Helper","home":true,"untitled":true}"#).botChatName == "主聊天")
+        // A card keeps the title it was made with: the bot's name, from when its chat was Home. The row has moved on.
+        let kept = try card("question", title: "Helper", bot: side), row = try session(title: "Home", bot: unnamed, status: "offline")
+        #expect(kept.botPlace(row) == "在「之前的聊天」中提问" && kept.placeLine(machine: "Studio", sessionTitleOverride: kept.botChatName(row)) == "之前的聊天 · Studio")
+        #expect(try kept.botPlace(session(title: "Wood", bot: side)) == "在「Wood」中提问", "renamed since")
+        #expect(try JSON.decoder.decode(Interaction.self, from: JSON.encoder.encode(card("question", title: "Home", bot: unnamed))).bot?.untitled == true)
     }
 
     // MARK: The chat asked for is the one that opens

@@ -47718,25 +47718,25 @@
         }
       }
     },
-    "Earlier Home Chat": {
+    "Earlier Chat [Bot Chat Name]": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Earlier Home Chat"
+            "value": "Earlier Chat"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以前のホームチャット"
+            "value": "以前のチャット"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "之前的主聊天"
+            "value": "之前的聊天"
           }
         }
       }

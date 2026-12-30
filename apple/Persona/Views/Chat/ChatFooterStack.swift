@@ -291,8 +291,8 @@ private struct ChatMainFooterView<SourceReason: View>: View {
     /// Where the open question of a bot's closed chat is answered (#50237).
     @State private var answerPlace = BotAnswerPlace()
 
-    /// A card of this chat's own waits, not one of a chat folded under it.
-    private var asksHere: Bool { pendingCards.contains { $0.interaction.sessionKey == key } }
+    /// A card of this chat's own waits, not one of a chat folded under it nor one only Orca takes the answer to.
+    private var asksHere: Bool { pendingCards.contains { $0.interaction.sessionKey == key && $0.interaction.terminalOnly != true } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -825,7 +825,7 @@ extension ChatView {
     /// "From Side Session · <its title>": the line a side session's card carries in its parent's chat (#7944).
     /// A bot's says which of its chats asked (#50237).
     static func sideCardSource(_ side: SessionKey, _ ix: Interaction, _ model: AppModel) -> String {
-        if let place = ix.botPlace { return place }
+        if let place = ix.botPlace(model.session(side)) { return place }
         let title = model.session(side)?.displayTitle ?? ix.sessionTitle ?? ""
         return String(localized: "From Side Session · \(title)")
     }

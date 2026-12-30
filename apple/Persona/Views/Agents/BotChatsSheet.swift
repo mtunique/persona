@@ -148,7 +148,7 @@ extension BotAnswerPlace.Question {
     @MainActor init?(_ session: Session, of bot: BotAddress, in model: AppModel) {
         guard let row = BotDirectory.shared.row(bot) else { return nil }
         let store = model.chat(session.key)
-        self.init(session.key, live: session.status.isLive, row: row, group: bot.group, pending: store.pending,
+        self.init(session.key, status: session.status, row: row, group: bot.group, pending: store.pending,
                   held: session.undelivered?.isEmpty == false, after: store.sendFeedback?.id)
     }
 }
@@ -255,7 +255,7 @@ struct BotChatsSheet: View {
 
     private func row(_ chat: BotChat, waiting: [BotWaiting]) -> some View {
         let isCurrent = bot.key(chat.sessionId) == current
-        return BotChatRow(chat: chat, name: BotChatName.text(title: chat.title, home: chat.home, bot: name),
+        return BotChatRow(chat: chat, name: BotChatName.text(title: chat.title, home: chat.home, closed: chat.closed) ?? "",
                           asks: waiting.filter { $0.sessionId != nil && $0.sessionId == chat.sessionId },
                           current: isCurrent, opening: chats.work == .opening(chat.id))
             .tag(Pick.chat(chat))
@@ -353,6 +353,8 @@ private struct BotChatRow: View {
 struct BotQuestionRow: View {
     let question: BotWaiting
     let bot: PersonalAgentSession
+    /// Whether the asking chat is closed, by its own session; the bot's row says so later and only without one.
+    var closed: Bool?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
@@ -371,7 +373,7 @@ struct BotQuestionRow: View {
 
     private var place: String {
         let home = question.sessionId != nil && question.sessionId?.rawValue == bot.bot?.sessionId
-        let name = BotChatName.text(title: question.chatTitle, home: home, bot: bot.title, closed: question.closed)
+        let name = BotChatName.text(title: question.chatTitle, home: home, closed: closed ?? question.closed) ?? ""
         // An approval asks nothing in words: only its chat is said.
         let chat = question.ask == nil ? name : String(localized: "Question in \(name)")
         guard question.terminalOnly || question.sessionId == nil else { return chat }

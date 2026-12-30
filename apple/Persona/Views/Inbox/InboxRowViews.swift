@@ -273,6 +273,8 @@ struct DraftSurface: ViewModifier {
 /// A bot's row names the bot and, below, which of its chats asks (#50237).
 struct InboxAgentRow: View {
     var interaction: Interaction
+    /// The asking session's own row; nil while no list has it.
+    var session: Session?
     var machine: Machine?
     var machineName: String
 
@@ -283,7 +285,7 @@ struct InboxAgentRow: View {
         let words = ix.askLine(includeToolName: false) ?? ix.summary ?? ix.questions?.first?.question
         // A question's Markdown marks are not its words. A command keeps every character: there `*` means something.
         let asks = ix.kind == .question ? words.map(Fmt.plain) : words
-        let waits = ix.botPlace ?? ix.title
+        let waits = ix.botPlace(session) ?? ix.title
         HStack(alignment: .top, spacing: Theme.Space.m) {
             // The rounded square of the Agents rows (SessionAvatar), with what kind of request it is.
             SessionAvatar(machine: machine, state: .needsYou, size: 40, symbol: ix.symbol, dot: false)
