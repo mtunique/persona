@@ -315,7 +315,7 @@ struct ChatView: View {
     /// that session directly without redirecting to its parent. `initialSubagent`: an embedded `parent@agent` subagent to
     /// show immediately when hosted by `SubagentDetailPage`.
     init(key: SessionKey, style: ChatStyle = .dev, itemManager: String? = nil, sidePage: Bool = false,
-         backgroundActivity: Bool = false, initialSubagent: Subagent? = nil, readingOwner: String? = nil) {
+         backgroundActivity: Bool = false, readOnlyTranscript: Bool = false, initialSubagent: Subagent? = nil, readingOwner: String? = nil) {
         self.readingOwner = readingOwner
         // Built again for the same path (a tree swap): the agent its header switched to, not the one it opened with.
         #if os(iOS)
@@ -334,12 +334,15 @@ struct ChatView: View {
         opened = key
         self.style = style
         self.itemManager = itemManager
-        self.backgroundActivity = backgroundActivity
+        self.readOnlyTranscript = readOnlyTranscript
+        self.backgroundActivity = backgroundActivity || readOnlyTranscript
     }
 
     /// Read-only Background activity of the main conversation. It shares the transcript store and every line renderer,
     /// but never becomes the visible chat and never acknowledges anything as seen.
     let backgroundActivity: Bool
+    /// Keep the read-only interaction policy but render the conversation's own timeline.
+    let readOnlyTranscript: Bool
 
     /// The session this page was opened with (the path's), which `switchTo` records its switches under.
     let opened: SessionKey
@@ -616,7 +619,7 @@ struct ChatView: View {
         let replyModelAgent = liveModelState ? session?.agent : nil
         let activeModelFallback = liveModelState ? session?.modelFallback : nil
         let reportedModels = liveModelState ? session?.reportedModels : nil
-        let transcript = ChatScratch.Transcript(store, frozenCut: frozenCut)
+        let transcript = ChatScratch.Transcript(store, frozenCut: frozenCut, usesPublishedBlocks: usesPublishedBlocks)
         let phoneProcess = phoneProcessActive
         #if os(iOS)
         // All three presentations of Background activity can be outside the chat's environment.
@@ -786,11 +789,11 @@ struct ChatView: View {
         model.childIndex.seen = seen
         builder.childSessions = Dictionary(kids.map { ($0.key, $0) }, uniquingKeysWith: { _, newer in newer })
         builder.historyComplete = store.loadedOnce && !store.hasMore
-        let presentation: ChatLines.Presentation = backgroundActivity ? .backgroundActivity : .timeline
+        let presentation: ChatLines.Presentation = backgroundActivity && !readOnlyTranscript ? .backgroundActivity : .timeline
         let projection = builder.projection(Self.debugTrim(blocks), live: key.live, streaming: key.streaming,
                                             presentation: presentation, activityPolicy: splitPolicy)
         let feed = projection.feed(allFeed, for: presentation, evidence: evidence)
-        var lines = backgroundActivity ? projection.activity : projection.timeline
+        var lines = backgroundActivity && !readOnlyTranscript ? projection.activity : projection.timeline
         if plainMainChat {
             // Questions, replies and work needing the owner. Finished patrols and briefings stay in Background activity;
             // a live supervision round, plans, tasks, live cards and errors remain in the main timeline (#17129).
@@ -848,7 +851,7 @@ struct ChatView: View {
             lines = ChatLines.mergeModeChanges(lines, modes, earliest: store.hasMore ? items.lazy.compactMap(\.ts).first ?? .distantFuture : nil)
         }
         if style == .assistant { // docs/assistant/unified-entry.md: the hub's items, quick results, a line for each day
-            if backgroundActivity {
+            if backgroundActivity && !readOnlyTranscript {
                 lines = ChatLines.quickResults(ChatLines.mergeActivityFeed(lines, feed, earliest: feedEarliest))
             } else {
                 // Dispatch links have no instruction list. Keep Persona's hand-offs as their own folded lines instead
@@ -2193,23 +2196,33 @@ struct ChatView: View {
         }
     }
 
+    func agentCapsuleSidebarButton() -> some View {
+        let showBack = !hidesBack && !railOpensSidebar && split?.drawer != true
+        return Group {
+            if showBack {
+                if backShowsList {
+                    ConversationTopBarCircleButton(
+                        symbol: backSymbol,
+                        label: backLabel,
+                        size: Theme.Size.wellL,
+                        font: Theme.Font.bodyStrong,
+                        circleStyle: .glass,
+                        action: back
+                    )
+                    .modifier(SidebarButtonID(active: true))
+                    .overlay(alignment: .topTrailing) { SidebarWaitingBadge() }
+                }
+            }
+        }
+    }
+
     func agentCapsuleLeading(includeBack: Bool, compact: Bool) -> some View {
         let showBack = includeBack && !hidesBack && !railOpensSidebar
         return HStack(spacing: Theme.Space.xs) {
             if showBack {
                 if backShowsList && split?.drawer == true {
                     AgentCapsuleDrawerFace(key: key, action: back)
-                } else if backShowsList {
-                    ConversationTopBarCircleButton(
-                        symbol: backSymbol,
-                        label: backLabel,
-                        size: Theme.Size.wellL,
-                        font: Theme.Font.bodyStrong,
-                        action: back
-                    )
-                    .modifier(SidebarButtonID(active: true))
-                    .overlay(alignment: .topTrailing) { SidebarWaitingBadge() }
-                } else {
+                } else if !backShowsList {
                     ConversationTopBarCircleButton(
                         symbol: backSymbol,
                         label: backLabel,
@@ -2256,8 +2269,11 @@ struct ChatView: View {
     @ViewBuilder func headerRowOne() -> some View {
         #if os(iOS)
         let isCompact = horizontalSizeClass == .compact || pane != .chat
+        let standaloneSidebar = showsStandaloneSidebarButton
         ConversationCapsuleTopBar(compact: isCompact) {
-            agentCapsuleLeading(includeBack: true, compact: isCompact)
+            agentCapsuleSidebarButton()
+        } leading: {
+            agentCapsuleLeading(includeBack: !standaloneSidebar, compact: isCompact)
         } center: {
             agentCapsuleCenter()
         } trailing: {
@@ -2339,7 +2355,7 @@ struct ChatView: View {
     /// button there instead (#8603, #11636): the system's Show Sidebar is removed on the roots' column, since iOS drew it
     /// in the bar's title row, which the chat removes, and did not draw it again on a root after a pop.
     @ToolbarContentBuilder var sideBarItems: some ToolbarContent {
-        if !hidesBack && !systemBack && !railOpensSidebar {
+        if !hidesBack && !systemBack && !railOpensSidebar && !showsStandaloneSidebarButton {
             ToolbarItem(placement: .topBarLeading) {
                 // A hosting sheet's ✕ Close, its pushed page's ‹ Back, the panes' ‹ Back (#2625): as the header's would be;
                 // a root's Show Sidebar (`backSymbol`, `backLabel`).

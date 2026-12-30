@@ -1,5 +1,10 @@
 # Lessons: extension settings lifecycle
 
+- An extension can write data or create a managed key on its first run
+  (#50017). Ask which saved copy to reconnect before committing the install.
+  Exercise the first render and a real write. A later restore test alone
+  can miss a first-run write that blocks recovery.
+
 - Two checks of the same requirement must read the same list (#49966). The
   Health takeover checked what the package declares (`p.Full`), the write
   gate what is switched on (`p.Manifest`). With one shortcut off, the
@@ -21,6 +26,12 @@
   on. Use `omitzero` where empty and missing differ, and check every sender:
   the one for computers passed an empty map that it had never filled, and
   Messages refuses to start when it is told that its connector is off.
+
+- A retained space keeps its ID across a reinstall (#49966). An ownership
+  check also pins the installation time. Exercise a real guest write after
+  restore and check both identifiers. A bound runtime alone can still be
+  pristine. Check state, keys, collection heads and pending batches before
+  replacing its empty space.
 
 - A seeded sandbox on the second start can belong to a brand new server
   (#38391). Freeze the old manager evidence before the first seed and

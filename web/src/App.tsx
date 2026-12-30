@@ -8,6 +8,7 @@ import { useCloseOnBack } from "./lib/back-close";
 import { SCRIM_FADE, useLingers } from "./lib/lingers";
 import { PersonalTodosGate, TodosSplitGate } from "./views/TodosSplitGate";
 import { PageBoundary } from "./views/PageBoundary";
+import { useFirstScreenStall } from "./lib/use-first-screen-stall";
 import { PerAssistant } from "./views/PerAssistant";
 import { lazyDialog, OverlayBoundary, useOpened } from "./views/LazyOverlay";
 import { SplitDropZones } from "./views/after-paint";
@@ -54,7 +55,6 @@ import { formatDate, t } from "./i18n";
 import { Button, Collapse, cx, EASE, IconButton, Loading, PageLoading, Spinner, toast, Toasts } from "./ui/atoms";
 import { focusables, trapTabIn } from "./ui/overlay";
 import { Empty } from "./ui/Empty";
-import { AgentsPage } from "./views/AgentsPage";
 import { ChatView } from "./views/shell/chat/ChatView";
 import { preloadCloseout } from "./views/chat/closeout-chunks";
 import { PersonaAssistant } from "./views/shell/overlays/PersonaAssistant";
@@ -74,7 +74,6 @@ import { closePalette, openPalette, usePalette } from "./lib/palette-state";
 import { revealSidebar, sidebarRail, sidebarShown, useLayout } from "./lib/layout";
 import { useShellChromeMode } from "./lib/mac-chrome";
 import { useSidebarTransition, type MacContourDriver, type SidebarMode, preloadSidebarMotion } from "./lib/sidebar-transition";
-import { MacBayTools, MacMainContour } from "./views/shell/overlays/MacChrome";
 import { SIDEBAR_LABEL, useShortcuts } from "./lib/use-shortcuts";
 import { Sidebar, SidebarRail } from "./views/shell/navigation/Sidebar";
 import { startConversationWaitObserver } from "./views/use-conversation-subtask-status";
@@ -122,6 +121,9 @@ const Login = lazyPage(() => import("./views/Login").then((m) => m.Login));
 // (fetched when a pointer first comes onto the rail, which a peek has to rest on anyway; the idle tier has no room)
 const SidebarPeek: RootOverlay<"SidebarPeek"> = lazyPage(() => import("./views/shell/overlays/SidebarPeek").then((m) => m.default));
 const AgentsView = lazyPage(() => import("./views/agents/AgentsView").then((m) => m.AgentsView), { routes: ["agents"] });
+const AgentsPage = lazyPage(() => import("./views/AgentsPage").then((m) => m.AgentsPage), { routes: ["agent-list"] });
+const MacBayTools = lazyPage(() => import("./views/shell/overlays/MacChrome").then((m) => m.MacBayTools));
+const MacMainContour = lazyPage(() => import("./views/shell/overlays/MacChrome").then((m) => m.MacMainContour));
 const AgentArchives = lazyPage(() => import("./views/agents/AgentArchives").then((m) => m.AgentArchives), { routes: ["agent-archives"] });
 const CompareRuns = lazyPage(() => import("./views/CompareRuns").then((m) => m.CompareRuns), { routes: ["compare"] });
 const SplitStage: RootOverlay<"core/shell.split-stage"> = lazyPage(() => import("./views/shell/overlays/SplitStage").then((m) => m.SplitStage), { routes: ["split"] });
@@ -499,6 +501,9 @@ function pageTarget(s: State, route: Route): PageTarget | undefined {
   // Cold start: a full-UUID link settles "exact" below and would mount the writer chat
   // before the row that proves it a stored Health conversation arrives. Wait for the rows first (#13403).
   if (!row && !s.loaded && healthModuleOff()) return go("");
+  // a bot's chat is a page of its own, also where the hub folds it under the bot's Home Chat (#50239): a closed one and a
+  // former Home Chat keep their question and what was typed there, and a new Home Chat may be folded for a moment
+  if (row?.bot && row.folded_under) return exact();
   // a Persona conversation's side chat (lib/side-chat.ts): the conversation it was asked from, the side in its Side
   // sessions panel (landed at a message link's message), as an Agent's side session opens (sideTarget)
   const asideParent = row && isAside(row) && !route.standalone ? row.folded_under || row.origin_ref : undefined;
@@ -562,6 +567,22 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   // the conversation on the page: a session's (`/s/…`), or the pane a tab (`/t/…`) opens on
   const target = useStore((s) => pageTarget(s, route));
   const loaded = useStore((s) => s.loaded);
+  const routeKey = href(route);
+  const [committedRoute, setCommittedRoute] = useState<string | null>(null);
+  const [failedRoute, setFailedRoute] = useState<string | null>(null);
+  const routeReady = committedRoute === routeKey;
+  const routeError = failedRoute === routeKey;
+  const markRouteReady = useCallback((key: string) => {
+    setCommittedRoute(key);
+    // A successful commit clears an earlier failure for this route; otherwise coming back to it would keep the
+    // watchdog disabled forever.
+    setFailedRoute((prev) => (prev === key ? null : prev));
+  }, []);
+  const markRouteError = useCallback(() => setFailedRoute(routeKey), [routeKey]);
+  useEffect(() => {
+    // The failure belongs to one visit: dropping a stale key when the address changes lets a later visit start fair.
+    setFailedRoute((prev) => (prev === routeKey ? prev : null));
+  }, [routeKey]);
   const tabLinkPath = target?.to ?? "";
   const linkAt = route.name === "session" || route.name === "tab" ? route.at : undefined;
   const linkParent = target?.parent;
@@ -831,6 +852,12 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const reportWorkPane = useCallback((available?: { mid: string; sid: string }) => { workPane.current = available; }, []);
   const workPaneAvailable = (at: { mid: string; sid: string }) => workPane.current?.mid === at.mid && workPane.current?.sid === at.sid;
   const offline = useHubUnreachable();
+  const firstScreenStall = useFirstScreenStall({
+    enabled: !offline && !routeError,
+    routeKey,
+    routeReady,
+    criticalDataReady: loaded,
+  });
   const personaMain = useStore((s) => s.assistant?.main ?? "");
   const personaShown = route.name === "persona" ? (route.sid || personaMain) : "";
   const shownListed = useStore((s) => routeSessionStatus(s, pane ?? (route.name === "persona" ? { mid: route.mid, sid: route.sid, persona: true, manager: route.manager } : {})));
@@ -1149,7 +1176,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
         onClick={close}
       />
       <main ref={setMainRef} inert={a11y.modal || narrowSidePanelModal || undefined} className="@container relative flex min-w-0 flex-1 flex-col">
-        {macChrome !== undefined && <MacMainContour mainEl={mainEl} bay={macBay} animating={macWindowed && sidebarAnimating} contourRef={contourDriverRef} />}
+        {macChrome !== undefined && <Suspense fallback={null}><MacMainContour mainEl={mainEl} bay={macBay} animating={macWindowed && sidebarAnimating} contourRef={contourDriverRef} /></Suspense>}
         {/* dropped after loading: which phase, and a click explains with "Retry now" (views/ConnectionPill.tsx). A strip
             over the page that pushes it down while it shows, never a layer over its header, its fields or its title
             (web usability audit item 87); its details open over the page. */}
@@ -1176,14 +1203,14 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
             <ConnectionPill />
           </div>
         </Collapse>
-        <div className="relative min-h-0 flex-1">
-          <PageBoundary page={href(route)}><Suspense fallback={<PageLoading />}><PerAssistant route={route}>{main}</PerAssistant></Suspense></PageBoundary>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <PageBoundary page={routeKey} onError={markRouteError} stalledPhase={firstScreenStall}><Suspense fallback={<PageLoading />}><PerAssistant route={route} commitRouteKey={routeKey} onRouteCommit={markRouteReady}>{main}</PerAssistant></Suspense></PageBoundary>
           {!narrow && route.name === "session" && <SingleChatSplitDropDock mid={route.mid} sid={route.sid} />}
         </div>
         {/* Settings › Advanced › Appearance › Phone navigation: Tab bar puts the four main places along the bottom (#16761) */}
         {narrow && phoneNav === "tabs" && <Suspense fallback={null}><PhoneTabBar route={route} /></Suspense>}
       </main>
-      {macBay && <MacBayTools bay={macBay} onSearch={() => openPalette("jump")} />}
+      {macBay && <Suspense fallback={null}><MacBayTools bay={macBay} onSearch={() => openPalette("jump")} /></Suspense>}
       {/* Shell owns the global mounts in DOM order. Anchored overlays stay with their triggers. */}
       <SidebarRowHoverHost />
       <SidePanelHost />
