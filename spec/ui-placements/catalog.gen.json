@@ -160,7 +160,8 @@
               "core/conversation.knowledge",
               "core/conversation.find",
               "core/conversation.context-details",
-              "core/conversation.run-history"
+              "core/conversation.run-history",
+              "core/conversation.bot-chats"
             ]
           },
           "recommended": {
@@ -176,7 +177,8 @@
               "core/conversation.knowledge",
               "core/conversation.run-history",
               "core/conversation.rename",
-              "core/conversation.terminal"
+              "core/conversation.terminal",
+              "core/conversation.bot-chats"
             ]
           }
         },
@@ -191,7 +193,8 @@
               "core/conversation.terminal",
               "core/conversation.knowledge",
               "core/conversation.find",
-              "core/conversation.context-details"
+              "core/conversation.context-details",
+              "core/conversation.bot-chats"
             ]
           },
           "recommended": {
@@ -205,7 +208,8 @@
               "core/conversation.context-details",
               "core/conversation.knowledge",
               "core/conversation.rename",
-              "core/conversation.terminal"
+              "core/conversation.terminal",
+              "core/conversation.bot-chats"
             ]
           }
         },
@@ -1621,6 +1625,27 @@
           "id": "core/conversation.chat-width",
           "scopes": {
             "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/conversation.bot-chats",
+          "scopes": {
+            "ios:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "ios:regular": {
               "released": {
                 "visibility": "hidden"
               },
