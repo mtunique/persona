@@ -45,10 +45,10 @@ func TestColdSummarySupervisorRepeatMarkAndUndo(t *testing.T) {
 		ov := buildOverviewMemberSummary(st, hot, root, lookup)
 		lg := buildLedgerMemberSummary(st, hot, root, lookup)
 		isCorr := len(lg.Leaves) == 1 && lg.Leaves[0].IsCorr
-		if ov == nil || ov.Overview == nil {
+		if ov == nil {
 			return 0, isCorr
 		}
-		return len(ov.Overview.CorrRefs), isCorr
+		return len(ov.CorrRefs), isCorr
 	}
 	if refs, isCorr := build(); refs != 0 || isCorr {
 		t.Fatalf("unmarked cold summary refs=%d isCorr=%v", refs, isCorr)
