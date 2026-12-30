@@ -370,7 +370,7 @@ struct ChatsView: View {
                     if personalWaiting > 0 {
                         HStack(spacing: Theme.Space.xs) {
                             ThemedIcon(Theme.Icon.personalAgents)
-                            botsWaitingText
+                            BotsWaitingCount(count: personalWaiting)
                         }
                     } else {
                         Label("Bots", systemImage: Theme.Icon.personalAgents)
@@ -454,6 +454,20 @@ private struct AgentsDestinations: ViewModifier {
             style: .splitDetail,
             includesAgentsCatalog: true
         ))
+    }
+}
+
+/// How many bots wait for the user, beside the Bots entry's icon: in the page's bar (ChatsView) and over the
+/// sidebar's list (AgentsList).
+struct BotsWaitingCount: View {
+    let count: Int
+
+    var body: some View {
+        Text("\(count)")
+            .font(Theme.Font.labelHeavy.monospacedDigit())
+            .foregroundStyle(StatusPalette.needsYou.text)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -542,21 +556,12 @@ extension AgentsList {
         } label: { label() }
     }
 
-    /// How many bots wait for the user, beside the Bots entry's icon.
-    var botsWaitingText: some View {
-        Text("\(personalWaiting)")
-            .font(Theme.Font.labelHeavy.monospacedDigit())
-            .foregroundStyle(StatusPalette.needsYou.text)
-            .lineLimit(1)
-            .fixedSize()
-    }
-
     @ViewBuilder func agentsUnifiedPersonalTrigger<Label: View>(@ViewBuilder label: () -> Label) -> some View {
         if showsPersonalEntry {
             Button { openFromList(PersonalAgentsRoute()) } label: {
                 HStack(spacing: Theme.Space.flush) {
                     label()
-                    if personalWaiting > 0 { botsWaitingText }
+                    if personalWaiting > 0 { BotsWaitingCount(count: personalWaiting) }
                 }
                 .contentShape(.rect)
             }

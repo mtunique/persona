@@ -230,6 +230,27 @@ import PersonaWire
         #expect(await BotChatRequests(folder: folder).outcome(Self.target) == nil)
     }
 
+    /// No answer in time, a dropped connection and every 5xx are one thing: not known yet. The hub may still be starting the
+    /// chat, so the same id asks again, also after a restart, and only its answer ends the request.
+    @Test func everyAnswerThatDoesNotSayKeepsTheID() async throws {
+        let unsure: [any Error] = [URLError(.timedOut), URLError(.networkConnectionLost), URLError(.notConnectedToInternet), CancellationError(),
+                                   APIError(status: 502, message: "no", fields: ["code": "bot_chat_unavailable"])]
+            + [500, 502, 503, 504].map { APIError(status: $0, message: "no") }
+        for error in unsure {
+            let folder = folder(), sends = Sends([.failure(error), .failure(error), try made("one")])
+            for _ in 0 ..< 2 {
+                let requests = BotChatRequests(folder: folder)
+                await #expect(throws: (any Error).self, "\(error)") { try await requests.start(Self.target) { try await sends.send($0) } }
+                #expect(await requests.outcome(Self.target) == .unconfirmed, "\(error)")
+            }
+            let requests = BotChatRequests(folder: folder)
+            #expect(try await requests.start(Self.target) { try await sends.send($0) }.sessionID == "one", "\(error)")
+            let ids = await sends.ids
+            #expect(ids.count == 3 && Set(ids).count == 1, "\(error)")
+            #expect(await requests.outcome(Self.target) == nil, "\(error)")
+        }
+    }
+
     private static func refusal(_ status: Int, _ code: String) -> Result<BotChatReceipt, any Error> {
         .failure(APIError(status: status, message: "no", fields: ["code": code]))
     }
