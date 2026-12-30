@@ -73,12 +73,49 @@ func TestUnmarkedCalmMergeDoesNotBecomeRepeat(t *testing.T) {
 	}
 }
 
+func TestAbsentMemberSummaryStaysAbsentAcrossRepeatMarkAndUndo(t *testing.T) {
+	day := "2026-12-28"
+	e := repeatToolEntry("entry-repeat-no-summary", day)
+	root := &entry.Entry{ID: "entry-repeat-no-summary-class", Facet: entry.Interaction, Grain: entry.Class, Members: []string{e.ID}}
+	a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e, root.ID: root})
+	weekly := func() bool {
+		for _, stat := range overview.ContractViolations(st.S, nil, "2026-12-01", "2026-12-31", 0) {
+			if stat.ID == e.ID && stat.Recurrences > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	routeEvents := func() int {
+		events, _, _ := ledger.ViolationRouteV07(st.S, []string{e.ID}, "2026-12-29")
+		return len(events)
+	}
+	if weekly() || routeEvents() != 0 || st.S.HasMemberSummary(st.S.Entries[root.ID]) {
+		t.Fatal("unexpected baseline")
+	}
+	out, err := callDecide(a, repeatRouteDecision(e.ID, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !weekly() || routeEvents() != 1 || !st.S.EntryIsCorrectionForCount(st.S.Entries[e.ID]) {
+		t.Fatalf("mark not counted: weekly=%v route=%d", weekly(), routeEvents())
+	}
+	if st.S.HasMemberSummary(st.S.Entries[root.ID]) {
+		t.Fatal("repeat mark created a member summary that was absent before")
+	}
+	if err := callUndo(a, out["op_id"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	if weekly() || routeEvents() != 0 || st.S.EntryIsCorrectionForCount(st.S.Entries[e.ID]) || st.S.HasMemberSummary(st.S.Entries[root.ID]) {
+		t.Fatal("undo did not restore the no-summary baseline")
+	}
+}
+
 func TestRepeatRouteCountsInWeeklyViolationRouteAndMemberSummaryThenUndo(t *testing.T) {
 	day := "2026-12-28"
 	e := repeatToolEntry("entry-repeat-count", day)
 	root := &entry.Entry{ID: "entry-repeat-class", Facet: entry.Interaction, Grain: entry.Class, Members: []string{e.ID}, MemberSummary: &entry.MemberSummary{}}
 	a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e, root.ID: root})
-	st.RecomputeProvenanceCacheForEntriesLocked(map[string]bool{e.ID: true})
 
 	weekly := func() bool {
 		for _, stat := range overview.ContractViolations(st.S, nil, "2026-12-01", "2026-12-31", 0) {

@@ -605,12 +605,12 @@ func (a *app) dispositionWriteTool(ctx context.Context, raw json.RawMessage) (st
 			one := *rec
 			one.PendingDay = correctionPendingDay(e)
 			verdict := entry.Verdict{Mark: entry.DispositionVerdictMark, By: ledger.ConfirmedBySupervisor, At: now, Note: one.Reason, Disposition: &one}
-			cp := e.Clone()
-			cp.Evidence = st.EntryEvidence(e)
-			cp.Verdicts = append(cp.Verdicts, verdict)
-			accountSt.Entries[id] = cp
 			prepared[id] = verdict
 			if d.Repeat {
+				cp := e.Clone()
+				cp.Evidence = st.EntryEvidence(e)
+				cp.Verdicts = append(cp.Verdicts, verdict)
+				accountSt.Entries[id] = cp
 				repeatChanged[id] = true
 			}
 		}
