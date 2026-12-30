@@ -105,6 +105,22 @@ struct BotHomeChatsTests {
         for title in ["Home", "Grok Chat"] { #expect(try chat(title, "").displayTitle == title && chat(title, #","untitled":3"#).displayTitle == title) }
     }
 
+    /// A bot's card goes by the bot in the Overview, and once answered by no word of Orca's in the Inbox History (#50237).
+    @Test func aBotsCardElsewhereShowsTheBotAndNoPlaceholder() throws {
+        func card(_ untitled: String) -> String {
+            #"{"id":"c","machine_id":"studio","session_id":"s","session_title":"Home","kind":"question","questions":[{"question":"Roll back?","options":[{"label":"Yes"}],"multi_select":false}],"bot":{"id":"bot-1","name":"Research bot"\#(untitled)}}"#
+        }
+        let unnamed = card(#","untitled":true"#), named = card("")
+        let waiting = try JSON.decoder.decode(Interaction.self, from: Data(unnamed.utf8))
+        #expect(OverviewNeedsYouBuilder.build(interactions: [waiting], todos: []).map(\.title) == ["Research bot"])
+        func recorded(_ card: String) throws -> String? {
+            let record = try JSON.decoder.decode(InteractionRecord.self, from: Data((#"{"status":"resolved","interaction":"# + card + "}").utf8))
+            return InboxHistoryAnswered.answers([record], pending: []).first?.sessionTitle
+        }
+        #expect(try recorded(unnamed) == nil)
+        #expect(try recorded(named) == "Home", "its owner's name for it")
+    }
+
     @Test func absentAndMalformedBotValuesReadAsNoneWithoutDroppingSession() throws {
         let plain = try decodeSession(
             #"{"machine_id":"studio","session_id":"s-plain","title":"Plain","cwd":"/code/app","status":"idle","state":"idle"}"#

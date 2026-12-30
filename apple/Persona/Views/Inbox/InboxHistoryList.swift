@@ -796,7 +796,7 @@ extension InboxHistoryAnswerDetails {
         let key = SessionKey(group: model.hub?.group ?? "", machineID: machineID, sessionID: sessionID)
         if key == model.assistantMain { return String(localized: "Main Chat") }
         let untitled: Set<String> = ["", "assistant", "Claude Code"]
-        for title in [model.session(key)?.title, answer.sessionTitle] {
+        for title in [model.session(key).map { $0.untitledBotChat ?? $0.title }, answer.sessionTitle] {
             if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !untitled.contains(t) { return t }
         }
         let machine = model.machines.first { $0.id == machineID }?.name.trimmingCharacters(in: .whitespacesAndNewlines)

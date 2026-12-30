@@ -825,7 +825,7 @@ extension ChatView {
     /// "From Side Session · <its title>": the line a side session's card carries in its parent's chat (#7944).
     /// A bot's says which of its chats asked (#50237).
     static func sideCardSource(_ side: SessionKey, _ ix: Interaction, _ model: AppModel) -> String {
-        if let place = ix.botPlace(model.session(side)) { return place }
+        if let place = ix.botPlace(model.session(ix.sessionKey)) { return place }
         let title = model.session(side)?.displayTitle ?? ix.sessionTitle ?? ""
         return String(localized: "From Side Session · \(title)")
     }

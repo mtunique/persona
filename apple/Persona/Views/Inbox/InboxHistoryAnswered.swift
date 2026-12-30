@@ -83,7 +83,7 @@ nonisolated enum InboxHistoryAnswered {
                 raw: raw(ix),
                 via: via(record.answeredVia),
                 destination: destination(ix),
-                sessionTitle: ix.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+                sessionTitle: ix.bot?.untitled == true ? nil : ix.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
             ))
         }
         return out
