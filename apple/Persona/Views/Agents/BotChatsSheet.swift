@@ -74,17 +74,18 @@ struct ChatHeaderAvatar: View {
 
 /// Over the composer of a chat that was its bot's Home Chat until the bot got a new one. The page stays where it is, with
 /// its draft, until the user goes to the new one. While a question of this chat's still waits, it says where the answer
-/// goes, on a page that never was Home here too: the bot takes it in its Home Chat then (`PersonalAgentSession.answers`).
+/// goes, on a page that never was Home here too: the bot takes it in its Home Chat then (`BotAnswerPlace`).
 struct BotHomeNotice: View {
     @Environment(AppModel.self) private var model
     let key: SessionKey
     /// A card of this chat's own waits on the page.
     let asks: Bool
+    let place: BotAnswerPlace
     let open: (SessionKey) -> Void
 
     var body: some View {
         if let session = model.session(key), let bot = BotAddress(session) {
-            let answered = asks ? BotDirectory.shared.row(bot)?.answers(askedIn: key, live: session.status.isLive, group: bot.group) : nil
+            let answered = asks ? place.home(BotAnswerPlace.Question(session, of: bot, in: model)) : nil
             if answered != nil || BotHomes.shared.moved(key, of: bot, home: session.isBotHome) {
                 notice(session.botName ?? String(localized: "Bot"), bot: bot, answered: answered)
             }
@@ -119,6 +120,36 @@ struct BotHomeNotice: View {
         let listed = (model.sessionsByMachine[key.machineRef] ?? []).first { $0.isBotHome && $0.bot?.id == bot.bot.rawValue }?.key
         let found = listed ?? BotDirectory.shared.row(bot)?.botChat(group: bot.group)
         return found == key ? nil : found
+    }
+}
+
+/// Behind the composer while a card of the chat's own waits: asks where its answer goes, again whenever that may have changed.
+/// Draws nothing.
+struct BotAnswerWatcher: View {
+    @Environment(AppModel.self) private var model
+    let key: SessionKey
+    let place: BotAnswerPlace
+
+    var body: some View {
+        let session = model.session(key)
+        let bot = BotAddress(session)
+        let question = bot.flatMap { bot in session.flatMap { BotAnswerPlace.Question($0, of: bot, in: model) } }
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: question) {
+                await place.ask(question, api: bot.flatMap { model.api($0.group) })
+            }
+    }
+}
+
+extension BotAnswerPlace.Question {
+    /// For the page of `session`, as the app has it now.
+    @MainActor init?(_ session: Session, of bot: BotAddress, in model: AppModel) {
+        guard let row = BotDirectory.shared.row(bot) else { return nil }
+        let store = model.chat(session.key)
+        self.init(session.key, live: session.status.isLive, row: row, group: bot.group, pending: store.pending,
+                  held: session.undelivered?.isEmpty == false, after: store.sendFeedback?.id)
     }
 }
 

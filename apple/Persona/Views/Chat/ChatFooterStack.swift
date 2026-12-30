@@ -288,6 +288,11 @@ private struct ChatMainFooterView<SourceReason: View>: View {
     let adoptSession: (Session) -> Void
     let dismissRecap: (Item) -> Void
     @ViewBuilder let sourceReason: (Session, String) -> SourceReason
+    /// Where the open question of a bot's closed chat is answered (#50237).
+    @State private var answerPlace = BotAnswerPlace()
+
+    /// A card of this chat's own waits, not one of a chat folded under it.
+    private var asksHere: Bool { pendingCards.contains { $0.interaction.sessionKey == key } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -335,7 +340,7 @@ private struct ChatMainFooterView<SourceReason: View>: View {
                 }
                 // It was its bot's Home Chat until the bot got a new one (#50237).
                 if style == .dev, viewing == nil {
-                    BotHomeNotice(key: key, asks: pendingCards.contains { $0.interaction.sessionKey == key }, open: openBotChat)
+                    BotHomeNotice(key: key, asks: asksHere, place: answerPlace, open: openBotChat)
                 }
                 // The last card was answered: one low-key entry to the next conversation that needs you (#4348).
                 if let next = nextNeedsYouSession {
@@ -441,6 +446,7 @@ private struct ChatMainFooterView<SourceReason: View>: View {
                 if !empty, let recap = pendingRecap { dismissRecap(recap) } // typing closes it
             }
         }
+        .background { if style == .dev, viewing == nil, asksHere { BotAnswerWatcher(key: key, place: answerPlace) } }
     }
 }
 

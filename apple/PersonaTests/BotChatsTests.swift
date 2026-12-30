@@ -81,6 +81,113 @@ import PersonaWire
         for bot in unsure { #expect(try session(bot).answers(askedIn: old, live: false, group: "") == nil, "\(bot)") }
     }
 
+    // MARK: What the page says of an answer, around a message written on it
+
+    /// A message as the page has it from the moment it is sent (`sendNow`).
+    private func written(_ state: PendingMessage.State = .sending, _ change: (inout PendingMessage) -> Void = { _ in }) -> PendingMessage {
+        var m = PendingMessage(text: "One moment", images: [], state: state)
+        m.dispatched = true
+        change(&m)
+        return m
+    }
+
+    private static let old = SessionKey(machineID: "m1", sessionID: "old1"), home = SessionKey(machineID: "m1", sessionID: "home1")
+
+    /// The page of the closed chat, by rows that still say it is closed.
+    private func question(_ pending: [PendingMessage] = [], held: Bool = false, after: UUID? = nil, live: Bool = false,
+                          chat: SessionKey = old, bot: String = waiting) throws -> BotAnswerPlace.Question? {
+        BotAnswerPlace.Question(chat, live: live, row: try session(bot), group: "", pending: pending, held: held, after: after)
+    }
+
+    private static func chats(closed: Bool, home: String = "home1", bot: String = "b-1", machine: String = "m1") -> String {
+        #"{"machineId":"\#(machine)","botId":"\#(bot)","canCreate":true,"chats":[{"chatId":"h","sessionId":"\#(home)","home":true},{"chatId":"o","sessionId":"old1"\#(closed ? #","closed":true"# : "")}]}"#
+    }
+
+    @Test func whereAnAnswerGoesIsSaidOnlyOnceTheComputerHasSaidSo() async throws {
+        let hub = FakeHub(), place = BotAnswerPlace(), asked = try #require(try question())
+        #expect(place.home(asked) == nil, "the rows alone are not enough")
+        hub.on("GET", Self.path, json: Self.chats(closed: true))
+        await place.ask(asked, api: hub.client)
+        #expect(place.home(asked) == Self.home)
+        hub.on("GET", Self.path, json: Self.chats(closed: false))
+        await place.ask(asked, api: hub.client)
+        #expect(place.home(asked) == nil && hub.sent("GET", Self.path).count == 2, "open: said once, and not asked again")
+    }
+
+    /// The rows go on saying closed for seconds. From the message's first frame until its outcome is known nothing is said, and
+    /// what was heard before it does not come back after it.
+    @Test func aMessageFromThePageTakesTheWordBackAtOnceAndForAsLongAsItsOutcomeIsOpen() async throws {
+        let hub = FakeHub(), place = BotAnswerPlace(), before = try #require(try question())
+        hub.on("GET", Self.path, json: Self.chats(closed: true))
+        await place.ask(before, api: hub.client)
+        #expect(place.home(before) == Self.home)
+        let open: [PendingMessage] = [written(), written(.sent), written(.waiting), written(.waiting) { $0.dispatched = false },
+                                      written(.failed) { $0.mayHaveArrived = true }, written(.failed)]
+        for message in open { #expect(place.home(try question([message], after: message.id)) == nil, "\(message.state)") }
+        #expect(place.home(try question([], held: true)) == nil, "the hub keeps it and sends it by itself")
+        // It went in: its bubble is gone, the rows are as old as before.
+        let sent = UUID(), after = try #require(try question(after: sent))
+        #expect(place.home(after) == nil, "no frame shows the word from before it")
+        hub.on("GET", Self.path, json: Self.chats(closed: false))
+        await place.ask(after, api: hub.client)
+        #expect(place.home(after) == nil)
+        #expect(try question(after: sent, live: true) == nil, "the rows have it")
+    }
+
+    /// A message that certainly never reached the chat left it closed, which the computer is asked again. Of two, one is enough.
+    @Test func aRefusedMessageBringsTheWordBackOnceTheComputerRepeatsIt() async throws {
+        let refused = written(.failed) { $0.refused = true }, never = written(.failed) { $0.dispatched = false }
+        #expect(try question([refused, written(.failed) { $0.mayHaveArrived = true }]) == nil && question([refused, written()]) == nil)
+        for list in [[refused], [never], [refused, never]] {
+            let hub = FakeHub(), place = BotAnswerPlace(), again = try #require(try question(list, after: refused.id))
+            #expect(place.home(again) == nil)
+            hub.on("GET", Self.path, json: Self.chats(closed: true))
+            await place.ask(again, api: hub.client)
+            #expect(place.home(again) == Self.home)
+        }
+        #expect(try question([written()]) == nil, "sent again it is on its way again")
+    }
+
+    /// An answer that was asked for before the message, and comes after it, is about before.
+    @Test func aLateAnswerFromBeforeTheMessageSaysNothing() async throws {
+        let hub = FakeHub(), gate = AsyncStream<Void>.makeStream(), place = BotAnswerPlace(), before = try #require(try question())
+        hub.onAsync("GET", Self.path) { _ in
+            for await _ in gate.stream { break }
+            return Data(Self.chats(closed: true).utf8)
+        }
+        let asking = Task { await place.ask(before, api: hub.client) }
+        try await wait { !hub.sent("GET", Self.path).isEmpty }
+        asking.cancel() // the page's task goes with its question
+        await place.ask(nil, api: hub.client)
+        gate.continuation.yield()
+        await asking.value
+        #expect(place.home(before) == nil)
+        #expect(try place.home(question(after: UUID())) == nil)
+    }
+
+    @Test func aListThatDoesNotSayIsAskedAgainAndClaimsNothingMeanwhile() async throws {
+        let hub = FakeHub(), place = BotAnswerPlace(), asked = try #require(try question())
+        hub.on("GET", Self.path) { _ in throw APIError(status: 502, message: "away") }
+        await place.ask(asked, api: hub.client, pause: .milliseconds(1))
+        #expect(place.home(asked) == nil && hub.sent("GET", Self.path).count == 3)
+        for odd in [Self.chats(closed: true, bot: "b-2"), Self.chats(closed: true, machine: "m2"), // the same bot elsewhere, by name or id
+                    #"{"machineId":"m1","botId":"b-1","chats":[{"chatId":"o","sessionId":"old1","closed":true}]}"#] { // no Home Chat yet
+            hub.on("GET", Self.path, json: odd)
+            await place.ask(asked, api: hub.client, pause: .milliseconds(1))
+            #expect(place.home(asked) == nil, "\(odd)")
+        }
+        hub.on("GET", Self.path, json: Self.chats(closed: true, home: "home2"))
+        await place.ask(asked, api: hub.client, pause: .milliseconds(1))
+        #expect(place.home(asked) == nil, "Home moved on again: the rows bring the new one")
+    }
+
+    @Test func otherChatsHaveNothingToAsk() throws {
+        #expect(try question(chat: SessionKey(machineID: "m1", sessionID: "side1")) == nil, "an open branch answers itself")
+        #expect(try question(chat: SessionKey(machineID: "m2", sessionID: "old1")) == nil, "another computer's bot, of the same name and ids")
+        #expect(try question(bot: Self.waiting.replacingOccurrences(of: #""chatsAvailable":true,"#, with: "")) == nil, "a hub that lists no chats, or not yet")
+        #expect(BotAnswerPlace.Question(Self.old, live: false, row: nil, group: "", pending: [], held: false, after: nil) == nil)
+    }
+
     @Test func anOddQuestionNeverCostsTheOthers() throws {
         let s = try session(#"{"machineId":"m1","status":"needs_you","waiting":[7,{"ask":"no id"},{"id":"a","sessionId":3,"ask":["x"],"closed":"yes"},{"id":"a","sessionId":"twice"},{"id":"b","sessionId":"s","ask":"One\n  line"}]}"#)
         let questions = try #require(s.bot?.waiting)

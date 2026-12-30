@@ -93,6 +93,65 @@ import PersonaWire
     private func save() { StateCache.save("bot-homes", seen, in: folder) }
 }
 
+/// Where the open question of a closed chat is answered: in the bot's Home Chat, for as long as the chat stays closed.
+/// Writing in it opens it again, and its answers stay in it from then on, while the chat's row says so a second or more later
+/// and the bot's row half a minute. So the rows only tell when it is worth asking. What the page says was asked of the bot's
+/// computer after the last message from here, and is gone the moment another one leaves.
+@MainActor @Observable final class BotAnswerPlace {
+    nonisolated struct Question: Hashable, Sendable {
+        let chat: SessionKey
+        let home: SessionKey
+        let target: BotChatTarget
+        /// The last message sent from here: what was heard before it does not count after it.
+        let after: UUID?
+
+        /// Nil where there is nothing to ask: an open chat takes its own answers, and one that a message from here is on its
+        /// way to, or may have reached, may be open by now. `held`: the hub keeps a message for it and sends that by itself.
+        init?(_ chat: SessionKey, live: Bool, row: PersonalAgentSession?, group: String, pending: [PendingMessage], held: Bool, after: UUID?) {
+            guard !held, !pending.contains(where: \.mayReachChat),
+                  let home = row?.answers(askedIn: chat, live: live, group: group), let target = row?.botChatTarget(group: group) else { return nil }
+            self.chat = chat
+            self.home = home
+            self.target = target
+            self.after = after
+        }
+    }
+
+    private var confirmed: Question?
+
+    /// The Home Chat the answer goes to; nil until the computer has said so for `question` as it is now.
+    func home(_ question: Question?) -> SessionKey? { question == confirmed ? question?.home : nil }
+
+    /// Asks for `question`, until cancelled by the next one. A list that cannot be read, or does not say, is tried a few times.
+    func ask(_ question: Question?, api: APIClient?, pause: Duration = .seconds(3)) async {
+        confirmed = nil
+        guard let question, let api else { return }
+        for attempt in 0 ..< 3 {
+            if attempt > 0 { try? await Task.sleep(for: pause) }
+            guard !Task.isCancelled else { return }
+            let list = try? await api.botChats(question.target)
+            guard !Task.isCancelled else { return }
+            guard let closed = list?.answers(askedIn: question.chat, home: question.home, of: question.target.address) else { continue }
+            if closed { confirmed = question }
+            return // open again, or Home moved on: the rows bring what there is to ask next
+        }
+    }
+}
+
+nonisolated extension BotChatList {
+    /// Whether `chat` is closed and `home` the bot's Home Chat now; nil when the list does not say.
+    func answers(askedIn chat: SessionKey, home: SessionKey, of bot: BotAddress) -> Bool? {
+        guard let asked = chats.first(where: { bot.key($0.sessionId) == chat }) else { return nil }
+        guard asked.closed else { return false }
+        return chats.first { $0.home && !$0.closed }.flatMap { bot.key($0.sessionId) }.map { $0 == home }
+    }
+}
+
+nonisolated extension PendingMessage {
+    /// It went in, may have, or may still go by itself: all but one that failed and certainly never reached the chat.
+    var mayReachChat: Bool { state != .failed || !(refused == true || dispatched == false) }
+}
+
 /// The list of one bot's chats as its sheet shows it. Every answer is checked against the bot it was asked for, and one
 /// that comes after the sheet moved on to another bot, or after a newer read, is dropped.
 @MainActor @Observable final class BotChatsModel {
