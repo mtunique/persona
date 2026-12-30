@@ -937,7 +937,7 @@ func parseLaunchers(out string) []proto.Launcher {
 }
 
 func (n *Node) launcherUsageWindows(ctx context.Context, params json.RawMessage) (any, error) {
-	return n.usageSnapshot(), nil
+	return n.quotaWindows().Snapshot(), nil
 }
 
 type launchersListParams struct {
