@@ -165,6 +165,12 @@ func (s *Store) RecomputeProvenanceCacheForEntriesLocked(affected map[string]boo
 	if s == nil || s.S == nil || len(affected) == 0 {
 		return
 	}
+	expandAffectedAncestors(s.S, affected)
+	for id := range affected {
+		if e := s.S.Entries[id]; e != nil && len(e.Members) > 0 && !s.S.HasMemberSummary(e) {
+			s.MutateEntry(id).MemberSummary = &entry.MemberSummary{}
+		}
+	}
 	ensureProvenanceCacheWithMutator(s.S, true, func(id string) *entry.Entry { return s.MutateEntry(id) }, nil, affected)
 }
 
