@@ -2,6 +2,7 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
@@ -14,8 +15,8 @@ func TestRestatementStableKeyWithoutEvidenceIDs(t *testing.T) {
 	}
 	e := &entry.Entry{ID: "i-new", Facet: entry.Interaction, Grain: entry.Action, LedgerRef: "lr-stable",
 		Evidence: []entry.Evidence{{Day: "2027-01-01", Ref: "chats/x", N: 1, Who: entry.WhoSelf, Role: "user", Quote: "later statement"}}}
-	d1 := CheckOwnerRestatement(&State{}, e, e.ID, []entry.LineageTombstone{ts}, nil)
-	d2 := CheckOwnerRestatement(&State{}, e, e.ID, []entry.LineageTombstone{ts}, nil)
+	d1 := CheckOwnerRestatement(&State{}, e, e.ID, []entry.LineageTombstone{ts}, time.UTC)
+	d2 := CheckOwnerRestatement(&State{}, e, e.ID, []entry.LineageTombstone{ts}, time.UTC)
 	if d1.Blocked || d1.NewID == "" || d1.NewID != d2.NewID {
 		t.Fatalf("decisions blocked=%v ids=%q/%q", d1.Blocked, d1.NewID, d2.NewID)
 	}
@@ -28,7 +29,7 @@ func TestLatestTombstoneOrderIndependentAndUnionsIDs(t *testing.T) {
 	orders := [][]entry.LineageTombstone{{eventTS, targetTS}, {targetTS, eventTS}}
 	var first string
 	for i, order := range orders {
-		latest, ok := latestTombstone(order, nil)
+		latest, ok := latestTombstone(order, time.UTC)
 		if !ok {
 			t.Fatal("missing latest")
 		}
