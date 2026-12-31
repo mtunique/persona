@@ -341,11 +341,20 @@ func TestSameBodyMergeSuppressesTailWhenAnyActiveNeedsNoCite(t *testing.T) {
 		Actor: settle.ActorWorker,
 		Now:   "2026-12-05",
 	}})
-	if len(atPatio) != 1 || atPatio[0].Dropped || !atPatio[0].Cite || !strings.Contains(atPatio[0].Text, "shed") {
+	if len(atPatio) != 2 {
+		t.Fatalf("at patio: expected active and dropped results, got %+v", atPatio)
+	}
+	var patio LineResult
+	for _, result := range atPatio {
+		if !result.Dropped {
+			patio = result
+		}
+	}
+	if patio.ID != "un-1" || !patio.Cite || !strings.Contains(patio.Text, "shed") {
 		t.Fatalf("at patio: expected shed citation tail, got %+v", atPatio)
 	}
-	if strings.Contains(atPatio[0].Text, "播种育苗时") {
-		t.Fatalf("at patio: hidden greenhouse condition must not appear: %q", atPatio[0].Text)
+	if strings.Contains(patio.Text, "播种育苗时") {
+		t.Fatalf("at patio: hidden greenhouse condition must not appear: %q", patio.Text)
 	}
 
 	// At shed: limited item is hidden; unstated(shed) is evidenced here -> NO citation tail!
@@ -354,7 +363,16 @@ func TestSameBodyMergeSuppressesTailWhenAnyActiveNeedsNoCite(t *testing.T) {
 		Actor: settle.ActorWorker,
 		Now:   "2026-12-05",
 	}})
-	if len(atShed) != 1 || atShed[0].Dropped || atShed[0].Cite || strings.Contains(atShed[0].Text, "〔出自") {
+	if len(atShed) != 2 {
+		t.Fatalf("at shed: expected active and dropped results, got %+v", atShed)
+	}
+	var shed LineResult
+	for _, result := range atShed {
+		if !result.Dropped {
+			shed = result
+		}
+	}
+	if shed.ID != "un-1" || shed.Cite || strings.Contains(shed.Text, "〔出自") {
 		t.Fatalf("at shed: evidenced unstated item must suppress tail, got %+v", atShed)
 	}
 
