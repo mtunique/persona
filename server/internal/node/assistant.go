@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"cmp"
 	"context"
 	"encoding/json"
@@ -1681,7 +1683,7 @@ func (n *Node) admitAssistant(ctx context.Context, m assistantMessage, options .
 	n.noteAssistantRecoveryProcess(ctx, p)
 	if !hasInput && p.Codex() != nil {
 		// Codex has no startup settings controls; do not allocate a turn for an empty start.
-		err := p.SyncSettings(ctx, updateDeps{n: n, planHistory: n.state})
+		err := p.SyncSettings(ctx, conversationEditor{n})
 		nodeassistant.AwaitList(n.notifySessionsSoon(), listPushWait)
 		if err != nil {
 			return "", err
@@ -1722,7 +1724,7 @@ func (n *Node) admitAssistant(ctx context.Context, m assistantMessage, options .
 		if keepSettings && !fresh {
 			modec <- nil
 		} else {
-			go func() { modec <- p.SyncSettings(modesCtx, updateDeps{n: n, planHistory: n.state}) }()
+			go func() { modec <- p.SyncSettings(modesCtx, conversationEditor{n}) }()
 		}
 	}
 	var live string
@@ -1814,7 +1816,7 @@ func (n *Node) admitAssistant(ctx context.Context, m assistantMessage, options .
 		if attempt == 1 {
 			controlErr = <-modec
 		} else {
-			controlErr = p.SyncSettings(ctx, updateDeps{n: n, planHistory: n.state}) // a retry has its own new process
+			controlErr = p.SyncSettings(ctx, conversationEditor{n}) // a retry has its own new process
 		}
 		if controlErr != nil {
 			n.notifySessionsSoon() // the modes it kept, or went back to
@@ -2663,7 +2665,7 @@ func (n *Node) PeerCall() turnresume.PeerCall                  { return n.peer }
 func (n *Node) Transcript(id string) (*transcript.File, error) { return n.file(id) }
 func (n *Node) Refresh(id string, f *transcript.File) error    { return n.refresh(id, f) }
 func (n *Node) EchoTag(id string, items []proto.Item) []proto.Item {
-	return n.echoes.tag(id, echoInTranscript, items)
+	return n.echoes.Tag(id, transcriptindex.EchoInTranscript, items)
 }
 func (n *Node) RunnerSlot(id string) (<-chan struct{}, bool, bool) {
 	s := nodeassistant.RunnerIn(id)
