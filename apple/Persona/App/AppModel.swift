@@ -1369,7 +1369,7 @@ final class AppModel {
             self.saveSnapshot()
             self.countBadges()
             self.withdrawSettled(settled)
-            self.botBlocks.withheld(cards: Set(self.interactionStore.interactions.values.lazy.filter(\.isWithheld).map(\.uid)))
+            if self.botBlocks.withheld(cards: self.withheldCards) { self.withdrawWithheld() }
             PermissionDiff.prewarm(added)
             self.lookUpCardSessions()
         }

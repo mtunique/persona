@@ -1204,7 +1204,7 @@ extension AppModel {
 
     private func quietless(_ fleet: FleetState, group: String) -> FleetState {
         let blocked = Set(pendingInteractions.filter { $0.group == group && $0.requiresInput }.map(\.id))
-        return fleet.leavingOut { item in
+        return withholdingBlocked(fleet, group: group).leavingOut { item in
             guard let k = item.key else { return false }
             return isQuiet(SessionKey(group: group, machineID: k.machine, sessionID: k.session))
         }.hidingQuickApprove(for: blocked)

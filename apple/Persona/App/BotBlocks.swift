@@ -11,8 +11,7 @@ nonisolated struct BotWord: Hashable, Sendable {
     /// The row has no `bot` at all. One registered by hand has it only while its bot is blocked, so this is how it says that
     /// the block is over; to every other row it means nothing.
     let plain: Bool
-    /// The chat a tap on the row opens now, and every chat it names.
-    let home: SessionKey?
+    /// The chats it names: the one a tap on it opens, and those that wait and can be opened here.
     let chats: Set<SessionKey>
 
     init(_ session: PersonalAgentSession, group: String) {
@@ -21,7 +20,7 @@ nonisolated struct BotWord: Hashable, Sendable {
         self.bot = bot
         blocked = session.bot?.blocked == true
         plain = session.bot == nil
-        home = blocked ? nil : session.botChat(group: group)
+        let home = blocked ? nil : session.botChat(group: group)
         chats = Set((session.bot?.waiting ?? []).compactMap { bot?.key($0.sessionId) } + [home].compactMap(\.self))
     }
 }
@@ -34,9 +33,18 @@ nonisolated struct BotWord: Hashable, Sendable {
     /// What an account keeps: ids only, never what a chat says.
     nonisolated struct Kept: Codable, Equatable, Sendable {
         struct Bot: Codable, Equatable, Sendable {
-            /// The row that last named it: the same one says when the block is over.
+            /// The row that names it.
             var row: BotRowID?
+            /// What says that it is blocked: rows, and chats by their session or card. One of these can mean the folder of that
+            /// chat alone, for a side chat may work elsewhere than its bot; a row registered by hand does not say which chat.
+            var rows: Set<BotRowID> = []
+            var told: Set<SessionKey> = []
+            /// Its chats, while the whole bot is shut.
             var chats: Set<SessionKey> = []
+            /// Its own row said after them that the bot is not: only chats of its are, and those wait in `Kept.chats`.
+            var open = false
+
+            var unsaid: Bool { rows.isEmpty && told.isEmpty }
         }
         var bots: [BotAddress: Bot] = [:]
         var rows: [String: Set<BotRowID>] = [:] // by group: rows that name no bot
@@ -49,7 +57,7 @@ nonisolated struct BotWord: Hashable, Sendable {
             var out = Set(chats.lazy.filter { $0.group == group }.map(BotSubject.chat))
             for (address, bot) in bots where address.group == group {
                 out.formUnion(bot.chats.map(BotSubject.chat))
-                if let row = bot.row { out.insert(.row(row.rawValue, group: group)) }
+                for row in bot.rows.union(bot.open ? [] : [bot.row].compactMap(\.self)) { out.insert(.row(row.rawValue, group: group)) }
             }
             for row in rows[group] ?? [] { out.insert(.row(row.rawValue, group: group)) }
             return out
@@ -87,6 +95,8 @@ nonisolated struct BotWord: Hashable, Sendable {
     /// Which bot's each chat is, as far as any list, row or card has said, and each bot's row.
     @ObservationIgnored private var owners: [SessionKey: BotAddress] = [:]
     @ObservationIgnored private var rowOf: [BotAddress: BotRowID] = [:]
+    /// The rows that have named a bot without a block, which only its own does.
+    @ObservationIgnored private var own: [BotAddress: BotRowID] = [:]
     /// When the last word on a bot (or a row that names none) was asked for, and a chat last refused: a read asked before is
     /// old, whenever it lands.
     @ObservationIgnored private var heardAt: [Heard: Int] = [:]
@@ -128,18 +138,28 @@ nonisolated struct BotWord: Hashable, Sendable {
         guard !words.isEmpty else { return }
         for word in words { if let bot = word.bot { for chat in word.chats { owners[chat] = bot } } }
         edit(group) { kept in
-            for word in words where isNews(.row(word.row, group: group), asked) {
+            // The blocks first: two rows of one answer can tell of one bot, in any order.
+            for word in words.filter(\.blocked) + words.filter({ !$0.blocked }) where isNews(.row(word.row, group: group), asked) {
                 guard let bot = word.bot else {
                     if word.blocked { kept.rows[group, default: []].insert(word.row) } else { kept.rows[group]?.remove(word.row) }
                     guard word.plain else { continue }
-                    let named = kept.bots.filter { $0.key.group == group && $0.value.row == word.row }.keys
-                    for bot in named where isNews(.bot(bot), asked) { lift(bot, home: nil, asked: asked, in: &kept) }
+                    let named = kept.bots.filter { $0.key.group == group && ($0.value.rows.contains(word.row) || $0.value.row == word.row) }.keys
+                    for bot in named where isNews(.bot(bot), asked) {
+                        kept.bots[bot]?.rows.remove(word.row)
+                        if kept.bots[bot]?.rows.isEmpty == true { lift(bot, naming: [], asked: asked, in: &kept) } // else another says it still
+                    }
                     continue
                 }
                 guard isNews(.bot(bot), asked) else { continue }
-                rowOf[bot] = word.row
+                if !word.blocked { own[bot] = word.row }
+                rowOf[bot] = own[bot] ?? rowOf[bot] ?? word.row
                 kept.rows[group]?.remove(word.row) // it stood for itself until it said whose it is
-                if word.blocked { block(bot, in: &kept) } else { lift(bot, home: word.home, asked: asked, in: &kept) }
+                if word.blocked {
+                    block(bot, by: word.row, in: &kept)
+                } else {
+                    kept.bots[bot]?.rows.remove(word.row)
+                    lift(bot, naming: word.chats, asked: asked, in: &kept)
+                }
             }
         }
     }
@@ -153,18 +173,18 @@ nonisolated struct BotWord: Hashable, Sendable {
 
     /// Session rows as the hub sent them just now, never the app's own copies.
     func hear(sessions: [Session], group: String) {
-        let told = sessions.filter { $0.bot != nil || shuts(chat: $0.key) }
-        guard !told.isEmpty else { return }
-        for row in told { if let bot = BotAddress(row) { owners[row.key] = bot } }
+        let news = sessions.filter { $0.bot != nil || shuts(chat: $0.key) }
+        guard !news.isEmpty else { return }
+        for row in news { if let bot = BotAddress(row) { owners[row.key] = bot } }
         var unsure: BotAddress?
         edit(group) { kept in
-            for row in told {
+            for row in news {
                 let bot = BotAddress(row) ?? owners[row.key] // a hub that has just started gives no bot's id yet
                 if row.isWithheld {
                     hold(row.key, of: bot, in: &kept)
                 } else {
-                    kept.chats.remove(row.key)
-                    guard let bot, kept.bots[bot] != nil else { continue }
+                    listedOpen([row.key], of: bot, in: &kept)
+                    guard let bot, kept.bots[bot]?.open == false else { continue }
                     kept.bots[bot]?.chats.insert(row.key) // its bot's word stands until the bot's row says another
                     doubted.insert(bot)
                     unsure = bot
@@ -178,7 +198,15 @@ nonisolated struct BotWord: Hashable, Sendable {
     func hear(chats: [SessionKey], of bot: BotAddress, asked: Int) {
         guard asked >= heardAt[.bot(bot)] ?? 0 else { return }
         for chat in chats { owners[chat] = bot }
-        edit(bot.group) { kept in kept.chats.subtract(chats.filter { asked > heardAt[.chat($0)] ?? 0 }) }
+        edit(bot.group) { kept in listedOpen(chats.filter { asked > heardAt[.chat($0)] ?? 0 }, of: bot, in: &kept) }
+    }
+
+    /// The hub has these chats, and not as blocked.
+    private func listedOpen(_ chats: [SessionKey], of bot: BotAddress?, in kept: inout Kept) {
+        kept.chats.subtract(chats)
+        guard let bot, var entry = kept.bots[bot] else { return }
+        entry.told.subtract(chats)
+        kept.bots[bot] = entry.open && entry.unsaid ? nil : entry
     }
 
     /// Rows kept from the last run: whose chats they are, and no word on a block.
@@ -187,7 +215,7 @@ nonisolated struct BotWord: Hashable, Sendable {
             for row in sessions {
                 guard let bot = BotAddress(row) else { continue }
                 owners[row.key] = bot
-                if kept.bots[bot] != nil { kept.bots[bot]?.chats.insert(row.key) }
+                if kept.bots[bot]?.open == false { kept.bots[bot]?.chats.insert(row.key) }
             }
         }
     }
@@ -265,7 +293,9 @@ nonisolated struct BotWord: Hashable, Sendable {
         var rows: [BotRowID] = []
         edit(group) { kept in
             for bot in silent {
-                if let row = kept.bots[bot]?.row { rows.append(row) } else { lift(bot, home: nil, asked: asked, in: &kept) }
+                guard let entry = kept.bots[bot] else { continue }
+                let said = entry.rows.union([entry.row].compactMap(\.self))
+                if said.isEmpty { lift(bot, naming: [], asked: asked, in: &kept) } else { rows += said }
             }
         }
         readRows(rows, group: group)
@@ -281,37 +311,57 @@ nonisolated struct BotWord: Hashable, Sendable {
             let row = BotRowID(rawValue: id), bot = rowOf.first { $0.key.group == group && $0.value == row }?.key
             heardAt[bot.map(Heard.bot) ?? .row(row, group: group)] = ask()
             edit(group) { kept in
-                if let bot { block(bot, in: &kept) } else { kept.rows[group, default: []].insert(row) }
+                if let bot { block(bot, by: row, in: &kept) } else { kept.rows[group, default: []].insert(row) }
             }
         case .card(let uid):
             if let key = card(uid)?.sessionKey { refuse(.chat(key)) }
         }
     }
 
-    /// A session or a card of the bot's says it is blocked, newer than any read under way.
+    /// A session or a card of the bot's says it is blocked. Said the first time, it is newer than any read under way.
     private func hold(_ key: SessionKey, of bot: BotAddress?, in kept: inout Kept) {
         guard let bot else { kept.chats.insert(key); return }
+        guard kept.bots[bot]?.told.contains(key) != true else { return }
         heardAt[.bot(bot)] = ask()
-        block(bot, in: &kept)
+        shut(bot, in: &kept) { $0.told.insert(key) }
+        readAgain(bot)
     }
 
-    private func block(_ bot: BotAddress, in kept: inout Kept) {
+    /// The row says it is blocked. One that said so before the bot's own row had the bot open says nothing new.
+    private func block(_ bot: BotAddress, by row: BotRowID, in kept: inout Kept) {
+        let known = kept.bots[bot]?.rows.contains(row) == true
+        if known, kept.bots[bot]?.open == true { return }
+        shut(bot, in: &kept) { $0.rows.insert(row) }
+        if !known, own[bot] != row { readAgain(bot) }
+    }
+
+    /// Shuts the whole bot, whoever says it: when that may be of one chat alone, the bot's own row is read to tell (`readAgain`).
+    private func shut(_ bot: BotAddress, in kept: inout Kept, saying: (inout Kept.Bot) -> Void) {
         doubted.remove(bot)
         var entry = kept.bots[bot] ?? Kept.Bot()
+        saying(&entry)
+        entry.open = false
         entry.row = rowOf[bot] ?? entry.row
         entry.chats.formUnion(owners.lazy.filter { $0.value == bot }.map(\.key))
         kept.bots[bot] = entry
         kept.chats.subtract(entry.chats)
     }
 
-    /// The row says it is not blocked. Its chats open as the hub's lists have them; one they do not have waits until they do.
-    private func lift(_ bot: BotAddress, home: SessionKey?, asked: Int, in kept: inout Kept) {
+    /// The bot is not blocked. Its chats open as the hub's lists have them, and those its row names, which it does for none that
+    /// is blocked; one they do not have waits until they do. So does one that said itself that it is, and every one while another
+    /// row says that one of them is.
+    private func lift(_ bot: BotAddress, naming chats: Set<SessionKey>, asked: Int, in kept: inout Kept) {
         doubted.remove(bot)
-        if let was = kept.bots.removeValue(forKey: bot) {
-            liftedAt[bot] = .now
-            kept.chats.formUnion(was.chats.filter { !listed($0) })
+        let named = chats.filter { asked > heardAt[.chat($0)] ?? 0 }
+        if var was = kept.bots[bot] {
+            if !was.open { liftedAt[bot] = .now }
+            was.told.subtract(named)
+            kept.chats.formUnion(was.told)
+            kept.chats.formUnion(was.rows.isEmpty ? was.chats.filter { !listed($0) } : was.chats)
+            (was.open, was.chats) = (true, [])
+            kept.bots[bot] = was.unsaid ? nil : was
         }
-        if let home, asked > heardAt[.chat(home)] ?? 0 { kept.chats.remove(home) }
+        kept.chats.subtract(named)
     }
 
     private func address(of card: Interaction) -> BotAddress? {
@@ -329,7 +379,7 @@ nonisolated struct BotWord: Hashable, Sendable {
             kept[account] = was
             for (bot, known) in was.bots {
                 rowOf[bot] = known.row
-                for chat in known.chats { owners[chat] = bot }
+                for chat in known.chats.union(known.told) { owners[chat] = bot }
             }
         }
         publish()
@@ -352,7 +402,7 @@ nonisolated struct BotWord: Hashable, Sendable {
             let groups = Set(kept.bots.keys.map(\.group)).union(kept.rows.keys).union(kept.chats.map(\.group))
             for group in groups where (self.account(group) ?? "") == account {
                 nextSubjects.formUnion(kept.subjects(group))
-                nextBots.formUnion(kept.bots.keys.filter { $0.group == group })
+                nextBots.formUnion(kept.bots.lazy.filter { $0.key.group == group && !$0.value.open }.map(\.key))
             }
         }
         let change = Change(shut: nextSubjects.subtracting(subjects), opened: subjects.subtracting(nextSubjects),
@@ -365,11 +415,11 @@ nonisolated struct BotWord: Hashable, Sendable {
         changed(change)
     }
 
-    /// The cards withheld now, by `uid`: no request answers one.
-    func withheld(cards now: Set<String>) {
-        guard now != cards else { return }
-        cards = now
-        shutRequests()
+    /// The cards withheld now, by `uid`: no request answers one. True when one of them was not before.
+    @discardableResult func withheld(cards now: Set<String>) -> Bool {
+        guard now != cards else { return false }
+        defer { cards = now; shutRequests() }
+        return !now.isSubset(of: cards)
     }
 
     private func shutRequests() { shut.all = subjects.union(cards.map(BotSubject.card)) }

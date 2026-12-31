@@ -799,8 +799,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     let model = AppModel.shared
                     let key = ref.flatMap(Self.sessionKey)
                     // A quiet task's agent (#1731) is the main conversation's to tell; a hub that knows sends no push for it.
-                    let shown = ForegroundPresentation.of(key: key, visible: model.visibleSession,
-                                                          quiet: key.map(model.isQuiet) ?? false, urgent: urgent)
+                    let shown = model.presentation(of: key, urgent: urgent)
                     // Another chat's, not urgent: a light banner in the app instead of the system's banner and sound.
                     if shown == .inApp, let ref, !words.isEmpty, ForegroundPresentation.mayReplace(model.toast) {
                         model.toast = .foreground(words) {

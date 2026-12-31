@@ -25,6 +25,7 @@ extension AppModel {
             stopOutbox(key)
         }
         withholdBlocked()
+        if links.contains(where: { $0.fleet != nil }) { LiveActivityController.shared.apply(mergedFleet()) }
         guard change.lifted else { return }
         // Nothing the user wrote goes by itself. What was taken out is read anew: a card is answered again only as the hub gives it.
         for group in change.groups { Task { await readCards(group) } }
@@ -42,6 +43,23 @@ extension AppModel {
         guard cards != interactionStore.interactions else { return }
         interactionStore.interactions = cards
         summariesChanged()
+    }
+
+    var withheldCards: Set<String> { Set(interactionStore.interactions.values.lazy.filter(\.isWithheld).map(\.uid)) }
+
+    /// The Live Activity's row of a shut chat: its bot and that Orca takes it from here. Its place and the counts are the hub's.
+    func withholdingBlocked(_ fleet: FleetState, group: String) -> FleetState {
+        guard !botBlocks.subjects.isEmpty else { return fleet }
+        return fleet.withholding(saying: BotBlocked.words) { item in
+            guard let id = item.key.map({ SessionKey(group: group, machineID: $0.machine, sessionID: $0.session) }), botBlocks.shuts(chat: id) else { return nil }
+            return latest(id)?.botName ?? String(localized: "Agent")
+        }
+    }
+
+    /// How a notification that comes while the app is in front shows. One about a shut chat was sent before the block and says
+    /// what is no longer said here: it does not show, and its card waits in the lists as before.
+    func presentation(of key: SessionKey?, urgent: Bool) -> ForegroundPresentation {
+        .of(key: key, visible: visibleSession, quiet: key.map { isQuiet($0) || botBlocks.shuts(chat: $0) } ?? false, urgent: urgent)
     }
 
     private func readCards(_ group: String) async {

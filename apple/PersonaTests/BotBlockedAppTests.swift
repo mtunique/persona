@@ -169,6 +169,27 @@ struct BotBlockedAppTests {
         #expect(model.latest(key)?.lastText == "the last words")
     }
 
+    /// Neither an alert that comes late nor the Live Activity says what a blocked bot's card asks, and the card is still counted.
+    @Test func noAlertAndNoLiveActivityTellsWhatAWithheldCardAsks() throws {
+        let model = try model(FakeHub())
+        let link = HubLink(group: "", config: ServerConfig(url: URL(string: "https://fake.invalid")!, token: "t"),
+                           pins: PinsStore(deps: .init(api: { nil }, report: { _ in }, suffix: folder.lastPathComponent)))
+        link.fleet = FleetState(phase: .needsYou, needsYou: 1, items: [
+            .init(id: "m/\(key.sessionID)", title: "Private plan", kind: .question, detail: "Which color?", interaction: "ix_1"),
+        ])
+        model.links = [link]
+        model.replaceInteractions("", [card()])
+        #expect(model.withheldCards.isEmpty && model.presentation(of: key, urgent: true) == .system)
+        #expect(model.mergedFleet().items.map(\.detail) == ["Which color?"])
+        try bot(model, blocked: true)
+        #expect(model.withheldCards == ["ix_1"] && model.pendingInteractions.count == 1)
+        #expect(model.presentation(of: key, urgent: true) == .hidden)
+        #expect(model.presentation(of: SessionKey(machineID: "m2", sessionID: key.sessionID), urgent: true) == .system)
+        let shut = model.mergedFleet()
+        #expect(shut.needsYou == 1 && shut.items.map(\.title) == ["Helper"] && shut.items.map(\.detail) == [BotBlocked.words])
+        #expect(shut.items.first?.interaction == nil)
+    }
+
     @Test func aBlockedChatIsNotSubscribedAndAnOpenOneIsLetGo() throws {
         let model = try model(FakeHub()), page = UUID()
         model.subscribe(key, by: page)
