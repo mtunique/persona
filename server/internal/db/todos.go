@@ -534,6 +534,9 @@ func CreateTodoTx(ctx context.Context, tx pgx.Tx, t TodoRow) error {
 func createTodo(ctx context.Context, executor interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, t TodoRow) error {
+	if err := assistantwire.ValidateDepth(t.Depth); err != nil {
+		return err
+	}
 	if err := ValidateTodoAudience(t.Audience); err != nil {
 		return err
 	}
@@ -656,14 +659,12 @@ func (e TodoEdit) CheckRevision(updatedAt time.Time) error {
 // longer failed); ticking a failed start done records the owner’s completion instead of the v1 failure timestamp (#3713). A reminder at another moment is to be pushed again. The store and the
 // store-less memory both change a todo with it.
 func (e TodoEdit) Apply(cur *TodoRow, at time.Time) {
-	if e.InboxItem != nil {
-		cur.InboxItem = *e.InboxItem
-	}
 	applyText := func(dst, value *string) {
 		if value != nil {
 			*dst = *value
 		}
 	}
+	applyText(&cur.InboxItem, e.InboxItem)
 	applyText(&cur.Title, e.Title)
 	applyText(&cur.Notes, e.Notes)
 	if e.Quiet != nil {
@@ -794,6 +795,11 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 // appointment lock and the parent row FOR UPDATE, before any business write; hooks.After runs once, after the last
 // business write of whichever exit is taken. nil hooks is EditTodoTx exactly.
 func editTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt time.Time, machine TodoStateMachine, hooks *TodoEditHooks) (*TodoRow, error) {
+	if e.Depth != nil {
+		if err := assistantwire.ValidateDepth(*e.Depth); err != nil {
+			return nil, err
+		}
+	}
 	if e.Audience != nil {
 		if err := ValidateTodoAudience(*e.Audience); err != nil {
 			return nil, err

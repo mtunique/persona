@@ -1,6 +1,28 @@
 package assistantwire
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
+
+// TodoListFields includes parsed bounds in the caller’s local time.
+type TodoListFields struct {
+	Depth         string    `json:"depth"`
+	View          string    `json:"view"`
+	Before, After time.Time `json:"-"`
+
+	Status         string                  `json:"status"`
+	DueBefore      string                  `json:"due_before"`
+	DueAfter       string                  `json:"due_after"`
+	Overdue        bool                    `json:"overdue"`
+	WithAgents     *bool                   `json:"with_agents"`
+	Query          string                  `json:"query"`
+	Project        string                  `json:"project"`
+	Kind           string                  `json:"kind"`
+	ConversationID AssistantConversationID `json:"conversation_id"`
+	WaitingKind    string                  `json:"waiting_kind"`
+	Limit          int                     `json:"limit"`
+}
 
 // TodoUpdateFields preserves presence, including explicit nulls, for todo_update.
 // The manager adds the separate outward reply receipt to these fields.

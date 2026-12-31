@@ -87,7 +87,7 @@ func (s *Service) listTodoTool(ctx context.Context, machine, self string, args j
 		open := briefTodoPort{s: s}.OpenProgressTodos(ctx)
 		return cmp.Or(briefingadapt.AttentionSummary(s.attentionNow(ctx), now.In(loc), board, open, a.View, a.Depth, a.Limit, true), `{"attention":{}}`), nil
 	}
-	status, kind, convID, waitingKind := a.Status, a.Kind, a.ConversationID, a.WaitingKind
+	status, kind, convID, waitingKind := a.Status, a.Kind, string(a.ConversationID), a.WaitingKind
 	before, after, q := a.Before, a.After, a.Query
 	project := ""
 	if p := strings.TrimSpace(a.Project); p != "" {

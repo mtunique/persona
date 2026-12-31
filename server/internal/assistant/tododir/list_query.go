@@ -11,26 +11,8 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-type ListQuery struct {
-	Depth         string    `json:"depth"`
-	View          string    `json:"view"`
-	Before, After time.Time `json:"-"`
-
-	Status         string `json:"status"`
-	DueBefore      string `json:"due_before"`
-	DueAfter       string `json:"due_after"`
-	Overdue        bool   `json:"overdue"`
-	WithAgents     *bool  `json:"with_agents"`
-	Query          string `json:"query"`
-	Project        string `json:"project"`
-	Kind           string `json:"kind"`
-	ConversationID string `json:"conversation_id"`
-	WaitingKind    string `json:"waiting_kind"`
-	Limit          int    `json:"limit"`
-}
-
-func ParseListQuery(args json.RawMessage, self string, now time.Time, loc *time.Location, parse func(string, time.Time, *time.Location) (time.Time, bool, error)) (ListQuery, error) {
-	var a ListQuery
+func ParseListQuery(args json.RawMessage, self string, now time.Time, loc *time.Location, parse func(string, time.Time, *time.Location) (time.Time, bool, error)) (assistantwire.TodoListFields, error) {
+	var a assistantwire.TodoListFields
 	if err := json.Unmarshal(args, &a); err != nil {
 		return a, fmt.Errorf("arguments: %w", err)
 	}
@@ -65,7 +47,7 @@ func ParseListQuery(args json.RawMessage, self string, now time.Time, loc *time.
 	if kind != "" && kind != "todo" && kind != db.KindConcern {
 		return a, fmt.Errorf("kind must be todo or concern, not %q", a.Kind)
 	}
-	convID, err := ResolveToolConversationID(a.ConversationID, self)
+	convID, err := ResolveToolConversationID(string(a.ConversationID), self)
 	if err != nil {
 		return a, err
 	}
@@ -74,7 +56,7 @@ func ParseListQuery(args json.RawMessage, self string, now time.Time, loc *time.
 		return a, err
 	}
 	a.Query = strings.ToLower(strings.TrimSpace(a.Query))
-	a.Status, a.Kind, a.ConversationID, a.WaitingKind = status, kind, convID, waitingKind
+	a.Status, a.Kind, a.ConversationID, a.WaitingKind = status, kind, assistantwire.AssistantConversationID(convID), waitingKind
 	a.Before, a.After = before, after
 	if err := assistantwire.ValidateDepth(a.Depth); err != nil {
 		return a, err
