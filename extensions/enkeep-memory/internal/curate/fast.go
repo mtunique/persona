@@ -595,6 +595,10 @@ func (c *Curator) runFastDay(ctx context.Context, now time.Time, day, today stri
 				entry.SetFastHot(e, day)
 				run.Counts["fast_pending_marked"]++
 			}
+			claimObs := stageC.fastObsSink[id]
+			if lineage.NewID != "" {
+				claimObs = nil
+			}
 			deltaBatch = append(deltaBatch, store.LiveDeltaEvent{
 				Kind:            store.LiveDeltaFastObserve,
 				At:              nowRFC,
@@ -603,7 +607,7 @@ func (c *Curator) runFastDay(ctx context.Context, now time.Time, day, today stri
 				Entry:           e,
 				FastHot:         isPending,
 				BaseForgetEpoch: baseForgetEpoch,
-				ClaimObs:        stageC.fastObsSink[id],
+				ClaimObs:        claimObs,
 			})
 		}
 		n++

@@ -13,15 +13,27 @@ import (
 
 type OwnerRestatementDecision struct {
 	Blocked  bool
-	Reason   string
 	NewID    string
 	Evidence []entry.Evidence
 }
 
+func LineageStableKey(ts entry.LineageTombstone) string {
+	if len(ts.EvidenceIDs) > 0 {
+		return ts.EvidenceIDs[0]
+	}
+	if strings.TrimSpace(ts.LedgerRef) != "" {
+		return ts.LedgerRef
+	}
+	return ts.TextFingerprint
+}
 func RestatementID(oldID, markedAt, level string) string {
 	oldID = stripDeltaIDPrefix(oldID)
+	prefix := "l"
+	if oldID != "" {
+		prefix = oldID[:1]
+	}
 	sum := sha256.Sum256([]byte(oldID + "\x00" + strings.TrimSpace(markedAt) + "\x00" + level))
-	return oldID[:1] + "-" + hex.EncodeToString(sum[:5])
+	return prefix + "-" + hex.EncodeToString(sum[:5])
 }
 func tombstoneAt(ts entry.LineageTombstone, loc *time.Location) (time.Time, string, bool) {
 	value := strings.TrimSpace(ts.MarkedAt)
@@ -37,17 +49,27 @@ func tombstoneAt(ts entry.LineageTombstone, loc *time.Location) (time.Time, stri
 	}
 	return marked, marked.In(loc).Format("2006-01-02"), true
 }
-func tombstoneTime(ts entry.LineageTombstone, loc *time.Location) time.Time {
-	t, _, _ := tombstoneAt(ts, loc)
-	return t
-}
 func latestTombstone(matches []entry.LineageTombstone, loc *time.Location) (entry.LineageTombstone, bool) {
 	if len(matches) == 0 {
 		return entry.LineageTombstone{}, false
 	}
 	latest := slices.MaxFunc(matches, func(a, b entry.LineageTombstone) int {
-		return tombstoneTime(a, loc).Compare(tombstoneTime(b, loc))
+		atA, _, _ := tombstoneAt(a, loc)
+		atB, _, _ := tombstoneAt(b, loc)
+		if c := atA.Compare(atB); c != 0 {
+			return c
+		}
+		return strings.Compare(strings.Join([]string{a.LedgerRef, strings.Join(a.EvidenceIDs, ","), a.TextFingerprint, a.NearScope}, "\x00"),
+			strings.Join([]string{b.LedgerRef, strings.Join(b.EvidenceIDs, ","), b.TextFingerprint, b.NearScope}, "\x00"))
 	})
+	latestAt, _, _ := tombstoneAt(latest, loc)
+	var ids []string
+	for _, ts := range matches {
+		if at, _, ok := tombstoneAt(ts, loc); ok && at.Equal(latestAt) {
+			ids = append(ids, ts.EvidenceIDs...)
+		}
+	}
+	latest.EvidenceIDs = entry.NormalizeLineageIDs(ids)
 	return latest, true
 }
 func evidenceLocationKey(ev entry.Evidence) string {
@@ -55,22 +77,42 @@ func evidenceLocationKey(ev entry.Evidence) string {
 }
 func IsReleasedRestatement(e *entry.Entry, id string, tombstones []entry.LineageTombstone) bool {
 	matches := matchingTombstones(e, id, tombstones)
-	latest, ok := latestTombstone(matches, nil)
-	if !ok || e == nil || len(latest.EvidenceIDs) == 0 {
+	latest, _ := latestTombstone(matches, nil)
+	if len(latest.EvidenceIDs) == 0 {
 		return false
 	}
-	return id == RestatementID(latest.EvidenceIDs[0], latest.MarkedAt, string(e.Grain))
+	return id == RestatementID(LineageStableKey(latest), latest.MarkedAt, string(e.Grain))
 }
 func IsCurrentLineageBlocked(e *entry.Entry, id string, tombstones []entry.LineageTombstone) bool {
 	return len(matchingTombstones(e, id, tombstones)) > 0 && !IsReleasedRestatement(e, id, tombstones)
+}
+func TombstoneDay(ts entry.LineageTombstone, loc *time.Location) string {
+	_, day, ok := tombstoneAt(ts, loc)
+	if !ok {
+		return ""
+	}
+	return day
+}
+func LatestMatchingTombstoneDay(e *entry.Entry, id string, tombstones []entry.LineageTombstone, loc *time.Location) string {
+	latest, ok := latestTombstone(matchingTombstones(e, id, tombstones), loc)
+	if !ok {
+		return ""
+	}
+	return TombstoneDay(latest, loc)
+}
+func RestatementSuccessor(e *entry.Entry, removed []entry.LineageTombstone, entries map[string]*entry.Entry) string {
+	for _, ts := range matchingTombstones(e, e.ID, removed) {
+		want := RestatementID(LineageStableKey(ts), ts.MarkedAt, string(e.Grain))
+		if r := entries[want]; r != nil && r.Live() {
+			return want
+		}
+	}
+	return ""
 }
 func evidenceQuoteKey(ev entry.Evidence, quote string) string {
 	return strings.Join([]string{ev.Ref, ev.Day, norm.Q(quote)}, "\x00")
 }
 func (s *State) lineageEvidenceKeys(ts entry.LineageTombstone) (map[string]struct{}, error) {
-	if len(ts.EvidenceIDs) == 0 {
-		return nil, fmt.Errorf("lineage tombstone has no evidence IDs")
-	}
 	keys := make(map[string]struct{})
 	for _, id := range ts.EvidenceIDs {
 		e := s.Entries[id]
@@ -95,10 +137,6 @@ func (s *State) lineageEvidenceKeys(ts entry.LineageTombstone) (map[string]struc
 }
 func CheckOwnerRestatement(s *State, e *entry.Entry, id string, tombstones []entry.LineageTombstone, loc *time.Location) OwnerRestatementDecision {
 	d := OwnerRestatementDecision{}
-	if e == nil {
-		d.Blocked, d.Reason = true, "missing_entry"
-		return d
-	}
 	matches := matchingTombstones(e, id, tombstones)
 	if len(matches) == 0 {
 		return d
@@ -106,7 +144,7 @@ func CheckOwnerRestatement(s *State, e *entry.Entry, id string, tombstones []ent
 	latest, _ := latestTombstone(matches, loc)
 	_, day, ok := tombstoneAt(latest, loc)
 	if !ok {
-		d.Blocked, d.Reason = true, "invalid_marked_at"
+		d.Blocked = true
 		return d
 	}
 	var keys map[string]struct{}
@@ -131,7 +169,7 @@ func CheckOwnerRestatement(s *State, e *entry.Entry, id string, tombstones []ent
 		if keys == nil && loadErr == nil {
 			keys, loadErr = s.lineageEvidenceKeys(latest)
 			if loadErr != nil {
-				d.Reason = "old_evidence_unavailable"
+				log.Printf("enkeep-memory: wrong lineage evidence unavailable: %v", loadErr)
 			}
 		}
 		if loadErr != nil {
@@ -147,11 +185,8 @@ func CheckOwnerRestatement(s *State, e *entry.Entry, id string, tombstones []ent
 	}
 	if len(d.Evidence) == 0 {
 		d.Blocked = true
-		if loadErr == nil {
-			d.Reason = "no_new_owner_evidence"
-		}
 		return d
 	}
-	d.NewID = RestatementID(latest.EvidenceIDs[0], latest.MarkedAt, string(e.Grain))
+	d.NewID = RestatementID(LineageStableKey(latest), latest.MarkedAt, string(e.Grain))
 	return d
 }

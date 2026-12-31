@@ -934,7 +934,8 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 			}
 			for id, e := range out.Entries {
 				if e != nil && IsEntrySuppressedByTombstones(e, id, removed) &&
-					!IsEntrySuppressedByTombstones(e, id, out.WrongLineages) {
+					!IsCurrentLineageBlocked(e, id, out.WrongLineages) &&
+					RestatementSuccessor(e, removed, out.Entries) == "" {
 					mutableEntry(id).RestoreWrong(verdict)
 				}
 			}

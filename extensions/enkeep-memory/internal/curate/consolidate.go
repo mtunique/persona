@@ -962,8 +962,10 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		Person: a.Person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
 		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
-		Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}, Evidence: c.St.S.EntryEvidence(a)}
-	decision := c.wrongLineageDecision(class, EntryID(class.Facet, class.Grain, class.Text, class.Person), true)
+		Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}
+	probe := class
+	probe.Evidence = c.St.S.EntryEvidence(a)
+	decision := c.wrongLineageDecision(&probe, EntryID(probe.Facet, probe.Grain, probe.Text, probe.Person), true)
 	if decision.Blocked {
 		return
 	}

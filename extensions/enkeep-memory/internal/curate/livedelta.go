@@ -141,9 +141,6 @@ func (c *Curator) wrongLineageTombstones(includePending bool) []entry.LineageTom
 // corrections that arrived while the primary store was busy.
 func (c *Curator) wrongLineageDecision(e *entry.Entry, id string, includePending bool) store.OwnerRestatementDecision {
 	decision := store.CheckOwnerRestatement(c.St.S, e, id, c.wrongLineageTombstones(includePending), c.loc())
-	if decision.Blocked || decision.Reason != "" {
-		c.logf("wrong_lineage decision blocked=%v reason=%s", decision.Blocked, decision.Reason)
-	}
 	return decision
 }
 

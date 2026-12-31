@@ -2275,13 +2275,24 @@ func entryTombstoned(st *store.State, e *entry.Entry, excluded excludedContactSe
 	if len(tombstones) == 0 || e == nil {
 		return false
 	}
-	if store.IsCurrentLineageBlocked(e, e.ID, tombstones) {
+	entryTombstones := st.WrongLineages
+	if store.IsCurrentLineageBlocked(e, e.ID, entryTombstones) {
 		return true
 	}
-	if store.IsReleasedRestatement(e, e.ID, tombstones) {
-		return false
+	entryDay := store.LatestMatchingTombstoneDay(e, e.ID, entryTombstones, st.Loc)
+	ids := evidenceIDs(st, e, excluded)
+	texts := entryTexts(e)
+	for _, ts := range tombstones {
+		if !matchesAnyLineageTombstone(e.LedgerRef, ids, texts, []entry.LineageTombstone{ts}) {
+			continue
+		}
+		// Ledger/portrait records only supersede a released entry when they are
+		// marked on a later day; same-day rejection is the same marking event.
+		if entryDay == "" || store.TombstoneDay(ts, st.Loc) > entryDay {
+			return true
+		}
 	}
-	return matchesAnyLineageTombstone(e.LedgerRef, evidenceIDs(st, e, excluded), entryTexts(e), tombstones)
+	return false
 }
 
 func appendSidecarTombstoneIDs(base []string, extra ...string) []string {

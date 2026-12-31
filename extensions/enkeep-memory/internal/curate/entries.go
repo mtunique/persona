@@ -387,7 +387,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 	if diagnosticKey == "" {
 		twin = overlapTwin(s, e)
 	}
-	if old := twin; old != nil && !restatement {
+	if old := twin; old != nil && (!restatement || !store.IsCurrentLineageBlocked(old, old.ID, c.wrongLineageTombstones(checkLiveDelta))) {
 		if store.IsCurrentLineageBlocked(old, old.ID, c.wrongLineageTombstones(checkLiveDelta)) {
 			return ""
 		}

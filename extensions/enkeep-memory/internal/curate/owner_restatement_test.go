@@ -447,3 +447,67 @@ func slicesContainsString(xs []string, want string) bool {
 	}
 	return false
 }
+
+func TestRestoreRemarkKeepsOriginalRetiredAndMergesOriginalOnRestore(t *testing.T) {
+	h := newOwnerRestatementHarness(t, time.UTC)
+	h.seedOld(1)
+	h.markWrong(true)
+	r := h.observe("2026-12-03", 2, h.quote, "chats/persona-main")
+	if r == "" {
+		t.Fatal("restatement blocked")
+	}
+	h.c.Now = func() time.Time { return time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC) }
+	if _, err := h.c.MarkWrongLiveDelta([]string{r}, "user", "remark wrong"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.c.TryDrainLiveDelta(); err != nil || !ok {
+		t.Fatalf("drain remark ok=%v err=%v", ok, err)
+	}
+	if _, err := h.c.RestoreLiveDelta([]string{r}, "user", "restore remark"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.c.TryDrainLiveDelta(); err != nil || !ok {
+		t.Fatalf("drain restore ok=%v err=%v", ok, err)
+	}
+	if got := h.entry(r); got == nil || !got.Live() {
+		t.Fatalf("restatement not restored: %+v", got)
+	}
+	if got := h.entry(h.oldID); got == nil || got.Live() {
+		t.Fatalf("original revived after remark restore: %+v", got)
+	}
+
+	if _, err := h.c.RestoreLiveDelta([]string{h.oldID}, "user", "restore original"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.c.TryDrainLiveDelta(); err != nil || !ok {
+		t.Fatalf("drain original restore ok=%v err=%v", ok, err)
+	}
+	if got := h.entry(h.oldID); got != nil && got.Live() {
+		t.Fatalf("original restored alongside successor: %+v", got)
+	}
+	if got := h.entry(r); got == nil || !got.Live() {
+		t.Fatalf("successor missing after original restore: %+v", got)
+	}
+}
+
+func TestAfterWrongClassDoesNotCarryActionEvidence(t *testing.T) {
+	h := newOwnerRestatementHarness(t, time.UTC)
+	a := &entry.Entry{ID: "action-no-evidence-class", Facet: entry.Interaction, Grain: entry.Action,
+		Text: "Use a short class wording", Evidence: []entry.Evidence{ownerEvidence("chats/x", "2026-12-03", 1, "Use a short class wording", entry.WhoSelf)}}
+	wrong := &entry.Entry{ID: "old-wrong-class", Facet: entry.Interaction, Grain: entry.Class, Text: "Old wrong class wording"}
+	run := &store.Run{ID: "run-no-evidence", Counts: map[string]int{}}
+	h.st.Lock()
+	h.st.S.Entries[a.ID] = a
+	h.st.S.Entries[wrong.ID] = wrong
+	h.c.afterWrong(a, wrong, run)
+	h.st.Unlock()
+	for _, e := range h.st.S.Entries {
+		if e != nil && e.Grain == entry.Class && e.Text == "Use a short class wording" {
+			if len(e.Evidence) != 0 {
+				t.Fatalf("class carried %d evidence rows", len(e.Evidence))
+			}
+			return
+		}
+	}
+	t.Fatal("afterWrong did not create class")
+}
