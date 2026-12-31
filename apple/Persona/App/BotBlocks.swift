@@ -2,24 +2,27 @@ import Foundation
 import Observation
 import PersonaWire
 
-/// What one Bots row says of its bot, as far as blocking goes.
+/// What one row of the personal Agents says of a bot, as far as blocking goes.
 nonisolated struct BotWord: Hashable, Sendable {
     let row: BotRowID
-    /// Nil on a row that names no bot (one registered by hand): it stands for itself, whatever its title.
+    /// Nil on a row that names no bot: it stands for itself, whatever its title.
     let bot: BotAddress?
     let blocked: Bool
+    /// The row has no `bot` at all. One registered by hand has it only while its bot is blocked, so this is how it says that
+    /// the block is over; to every other row it means nothing.
+    let plain: Bool
     /// The chat a tap on the row opens now, and every chat it names.
     let home: SessionKey?
     let chats: Set<SessionKey>
 
-    init?(_ session: PersonalAgentSession, group: String) {
-        guard let said = session.bot else { return nil }
+    init(_ session: PersonalAgentSession, group: String) {
         let bot = session.botAddress(group: group)
         row = BotRowID(rawValue: session.id)
         self.bot = bot
-        blocked = said.blocked
-        home = said.blocked ? nil : session.botChat(group: group)
-        chats = Set(said.waiting.compactMap { bot?.key($0.sessionId) } + [home].compactMap(\.self))
+        blocked = session.bot?.blocked == true
+        plain = session.bot == nil
+        home = blocked ? nil : session.botChat(group: group)
+        chats = Set((session.bot?.waiting ?? []).compactMap { bot?.key($0.sessionId) } + [home].compactMap(\.self))
     }
 }
 
@@ -31,6 +34,7 @@ nonisolated struct BotWord: Hashable, Sendable {
     /// What an account keeps: ids only, never what a chat says.
     nonisolated struct Kept: Codable, Equatable, Sendable {
         struct Bot: Codable, Equatable, Sendable {
+            /// The row that last named it: the same one says when the block is over.
             var row: BotRowID?
             var chats: Set<SessionKey> = []
         }
@@ -76,6 +80,8 @@ nonisolated struct BotWord: Hashable, Sendable {
     @ObservationIgnored var card: (_ uid: String) -> Interaction? = { _ in nil }
     /// Reads the Bots rows of the bot's group; whether all of them came.
     @ObservationIgnored var read: (BotAddress) async -> Bool = { _ in false }
+    /// Reads one row by its id, also one that no list has loaded.
+    @ObservationIgnored var readRow: (BotRowID, _ group: String) async -> Void = { _, _ in }
 
     @ObservationIgnored private var kept: [String: Kept] = [:]
     /// Which bot's each chat is, as far as any list, row or card has said, and each bot's row.
@@ -92,6 +98,9 @@ nonisolated struct BotWord: Hashable, Sendable {
     @ObservationIgnored private var doubted: Set<BotAddress> = []
     /// The groups whose rows are being read, and whether to read them once more after.
     @ObservationIgnored private var reading: [String: Bool] = [:]
+    /// The rows the hub named and nothing has read since, by group, each with when it was named; and how many are being read.
+    @ObservationIgnored private var named: [String: [BotRowID: Int]] = [:]
+    @ObservationIgnored private var rowReads: [String: Int] = [:]
     @ObservationIgnored private var cards: Set<String> = []
     @ObservationIgnored private let folder: URL?
     @ObservationIgnored private nonisolated let shut = ShutSubjects()
@@ -117,24 +126,29 @@ nonisolated struct BotWord: Hashable, Sendable {
 
     func hear(_ words: [BotWord], group: String, asked: Int) {
         guard !words.isEmpty else { return }
-        for word in words {
-            guard let bot = word.bot else { continue }
-            rowOf[bot] = word.row
-            for chat in word.chats { owners[chat] = bot }
-        }
+        for word in words { if let bot = word.bot { for chat in word.chats { owners[chat] = bot } } }
         edit(group) { kept in
-            for word in words {
-                let heard = word.bot.map(Heard.bot) ?? .row(word.row, group: group)
-                guard asked >= heardAt[heard] ?? 0 else { continue }
-                heardAt[heard] = asked
-                switch (word.bot, word.blocked) {
-                case (let bot?, true): block(bot, in: &kept)
-                case (let bot?, false): lift(bot, home: word.home, asked: asked, in: &kept)
-                case (nil, true): kept.rows[group, default: []].insert(word.row)
-                case (nil, false): kept.rows[group]?.remove(word.row)
+            for word in words where isNews(.row(word.row, group: group), asked) {
+                guard let bot = word.bot else {
+                    if word.blocked { kept.rows[group, default: []].insert(word.row) } else { kept.rows[group]?.remove(word.row) }
+                    guard word.plain else { continue }
+                    let named = kept.bots.filter { $0.key.group == group && $0.value.row == word.row }.keys
+                    for bot in named where isNews(.bot(bot), asked) { lift(bot, home: nil, asked: asked, in: &kept) }
+                    continue
                 }
+                guard isNews(.bot(bot), asked) else { continue }
+                rowOf[bot] = word.row
+                kept.rows[group]?.remove(word.row) // it stood for itself until it said whose it is
+                if word.blocked { block(bot, in: &kept) } else { lift(bot, home: word.home, asked: asked, in: &kept) }
             }
         }
+    }
+
+    /// Whether an answer asked for at `asked` is newer than the last word on `subject`, and then notes it as the last.
+    private func isNews(_ subject: Heard, _ asked: Int) -> Bool {
+        guard asked >= heardAt[subject] ?? 0 else { return false }
+        heardAt[subject] = asked
+        return true
     }
 
     /// Session rows as the hub sent them just now, never the app's own copies.
@@ -191,13 +205,33 @@ nonisolated struct BotWord: Hashable, Sendable {
         }
     }
 
-    /// The Bots rows named by `ids` changed; none named is all of them. `open`: chats with a page that nothing else follows.
+    /// The hub says that the rows `ids` changed; none named is all of them. While something of the group's is shut or a bot's
+    /// chat is `open`, each is read by its id, for the word may be on a row that no list has loaded or that did not name the bot
+    /// before (one registered by hand). Its answer tells whose it is, never its title.
     func rowsChanged(_ ids: [String], group: String, open: [SessionKey] = []) {
-        let waiting = subjects.compactMap { if case .chat(let key) = $0 { owners[key] } else { nil } } + open.compactMap { owners[$0] }
-        let named = bots.union(waiting).first { bot in
-            bot.group == group && (ids.isEmpty || rowOf[bot].map { ids.contains($0.rawValue) } != false)
+        let shut = subjects.filter { $0.group == group }
+        let chats = open.compactMap { owners[$0] } + shut.compactMap { if case .chat(let key) = $0 { owners[key] } else { nil } }
+        let mine = bots.union(chats).filter { $0.group == group }
+        guard !mine.isEmpty || !shut.isEmpty else { return }
+        guard ids.isEmpty else { return readRows(ids.map(BotRowID.init(rawValue:)), group: group) }
+        if let bot = mine.first { readAgain(bot) }
+        readRows(shut.compactMap { if case .row(let id, _) = $0 { BotRowID(rawValue: id) } else { nil } }, group: group)
+    }
+
+    /// Reads the rows by id, a few at a time. One that a list brought meanwhile is not read again. A row that is gone or cannot
+    /// be read says nothing.
+    private func readRows(_ rows: [BotRowID], group: String) {
+        let now = ask()
+        for row in rows { named[group, default: [:]][row] = now }
+        while rowReads[group, default: 0] < min(4, named[group]?.count ?? 0) {
+            rowReads[group, default: 0] += 1
+            Task {
+                while let (row, since) = named[group]?.popFirst() {
+                    if heardAt[.row(row, group: group)] ?? 0 <= since { await readRow(row, group) }
+                }
+                rowReads[group, default: 1] -= 1
+            }
         }
-        if let named { readAgain(named) }
     }
 
     /// The group's hub answers again, for the account it has now: what it said of its bots may have changed meanwhile.
@@ -223,11 +257,18 @@ nonisolated struct BotWord: Hashable, Sendable {
         }
     }
 
-    /// A bot the user took off the Bots page has no row to say that the block is over. A list that has its chat says it then.
+    /// The bots a whole read of the Bots page said nothing of. The row that named one is asked for by its id, for that page does
+    /// not have every row; gone, it says nothing. Of a bot no row ever named, the list that has its chat is the last word.
     private func believeLists(of group: String, asked: Int) {
         let silent = doubted.filter { $0.group == group && heardAt[.bot($0)] ?? 0 < asked }
         guard !silent.isEmpty else { return }
-        edit(group) { kept in for bot in silent { lift(bot, home: nil, asked: asked, in: &kept) } }
+        var rows: [BotRowID] = []
+        edit(group) { kept in
+            for bot in silent {
+                if let row = kept.bots[bot]?.row { rows.append(row) } else { lift(bot, home: nil, asked: asked, in: &kept) }
+            }
+        }
+        readRows(rows, group: group)
     }
 
     /// The hub refused a request about `subject`. It says so of that chat or that row; the next list opens it.

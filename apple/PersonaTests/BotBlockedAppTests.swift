@@ -30,7 +30,7 @@ struct BotBlockedAppTests {
         let json = #"{"id":"bot_orca-example:one","source":"bot_orca-example","provider":"bot","sessionKey":"one","title":"Helper","canSend":false,"unreadCount":0,"rankTimeMs":1,"#
             + #""bot":{"botId":"b-1","machineId":"m","status":"idle""# + (blocked ? #","blocked":true"# : "") + "}}"
         let row = try JSON.decoder.decode(PersonalAgentSession.self, from: Data(json.utf8))
-        model.botBlocks.hear([try #require(BotWord(row, group: ""))], group: "", asked: model.botBlocks.ask())
+        model.botBlocks.hear([BotWord(row, group: "")], group: "", asked: model.botBlocks.ask())
     }
 
     private func card() -> Interaction {
@@ -249,6 +249,33 @@ struct BotBlockedAppTests {
         await BotDirectory().read(bot, api: try #require(model.api("")))
         #expect(model.botBlocks.shuts(chat: key))
         #expect(!model.isSubscribed(key))
+    }
+
+    /// The bot is registered by hand: all that comes is an `agents` event for a row no list has, which has a `bot` only while the
+    /// block lasts.
+    @Test func anEventForARowRegisteredByHandShutsTheOpenPageAndOpensItAgain() async throws {
+        let hub = FakeHub(), path = "/api/v1/agents/sessions/bot_mine%3Aendpoint"
+        func row(_ bot: String) -> String {
+            #"{"session":{"id":"bot_mine:endpoint","source":"bot_mine","provider":"orca","sessionKey":"endpoint","title":"My helper","canSend":true,"unreadCount":0,"rankTimeMs":1"# + bot + "}}"
+        }
+        let (model, socket) = try await connected(hub, page: UUID())
+        defer { finish(model) }
+        let event = JSONValue.object(["type": .string("agents"), "session_ids": .array([.string("bot_mine:endpoint")])])
+        model.setDraft("Book the table", for: key)
+        hub.on("GET", path, json: row(#","bot":{"machineId":"m","botId":"b-1","status":"idle","blocked":true}"#))
+        socket.send(event)
+        try await until { model.botBlocks.shuts(chat: key) }
+        #expect(model.botBlocks.shuts(chat: key) && !model.isSubscribed(key))
+        #expect(model.unsentWords(key).map(\.text) == ["Book the table"])
+        socket.send(sessions([]))
+        try await until { model.latest(key) == nil }
+        hub.on("GET", path, json: row(""))
+        socket.send(event)
+        try await until { model.botBlocks.bots.isEmpty }
+        #expect(model.botBlocks.bots.isEmpty && model.botBlocks.shuts(chat: key)) // not listed yet
+        model.handle(.sessions(machineID: "m", [try session()]), group: "")
+        #expect(!model.botBlocks.shuts(chat: key))
+        #expect(hub.sent("POST", messages).isEmpty)
     }
 
     /// The hub learned after all that a message arrived whose request had no answer: it goes, and is not sent again.

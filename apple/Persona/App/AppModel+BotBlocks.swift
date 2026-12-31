@@ -16,6 +16,7 @@ extension AppModel {
             guard let api = self?.api(bot.group) else { return false }
             return await BotDirectory.shared.read(bot, api: api) // each page tells `botBlocks` (`personalAgentListPage`)
         }
+        botBlocks.readRow = { [weak self] row, group in _ = try? await self?.api(group)?.personalAgentRow(row) }
     }
 
     private func botBlocksChanged(_ change: BotBlocks.Change) {

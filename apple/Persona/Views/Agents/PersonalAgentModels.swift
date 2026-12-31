@@ -233,8 +233,19 @@ extension APIClient {
         let page = try await Task.detached(priority: .userInitiated) {
             try JSON.decoder.decode(SessionListPage<PersonalAgentSession>.self, from: response)
         }.value
-        if let blocks, let asked { blocks.hear(page.sessions.compactMap { BotWord($0, group: group) }, group: group, asked: asked) }
+        if let blocks, let asked { blocks.hear(page.sessions.map { BotWord($0, group: group) }, group: group, asked: asked) }
         return page
+    }
+
+    /// One row by its id, as the hub has it now, whether or not a list has it.
+    @discardableResult func personalAgentRow(_ id: BotRowID) async throws -> PersonalAgentSession {
+        struct Answer: Decodable { var session: PersonalAgentSession }
+        let blocks = (bots ?? Self.bots) as? BotBlocks
+        let asked = blocks?.ask()
+        let row = try await get(Self.agentPath(id.rawValue), as: Answer.self).session
+        guard row.id == id.rawValue else { throw BotChatError.mismatch }
+        if let blocks, let asked { blocks.hear([BotWord(row, group: group)], group: group, asked: asked) }
+        return row
     }
 
     func personalAgentSessions() async throws -> [PersonalAgentSession] {

@@ -2705,8 +2705,7 @@ final class AppModel {
             larkChanged(conversations, settingsChanged: settingsChanged, account: account.flatMap { Int($0) }, source: source, isHub: isHub, group: group)
         case .agents(let ids):
             if isHub { PersonalAgentSync.shared.received(ids) }
-            // The page of another hub's bot has nobody to read its row (`BotChatWatcher`).
-            botBlocks.rowsChanged(ids, group: group, open: isHub ? [] : subscribed)
+            botBlocks.rowsChanged(ids, group: group, open: subscribed)
         case .agentsPrefs:
             if isHub { PersonalAgentSync.shared.receivedPrefs() }
         case .inbox:
