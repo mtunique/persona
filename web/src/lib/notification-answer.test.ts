@@ -2,6 +2,7 @@
 // Allow / Deny on a permission card's system notification (#4464): which card a click from the service worker is about,
 // what it sends (the card's own body, through the card's own answer), and when the page leaves it to the worker.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setConfirmationEnabled } from "./approval-confirmation";
 import type { CardAnswer } from "./card-answer";
 import type { Interaction } from "./types";
 
@@ -30,6 +31,19 @@ const deliver = (data: unknown) => {
   return port;
 };
 const settle = () => new Promise((r) => setTimeout(r, 0));
+const CONFIRM_KEY = "persona.confirmOutwardActions";
+function withOutwardConfirmationOff(run: () => void) {
+  const previous = localStorage.getItem(CONFIRM_KEY);
+  localStorage.setItem(CONFIRM_KEY, "0");
+  setConfirmationEnabled(false);
+  try {
+    run();
+  } finally {
+    setConfirmationEnabled(previous !== "0");
+    if (previous === null) localStorage.removeItem(CONFIRM_KEY);
+    else localStorage.setItem(CONFIRM_KEY, previous);
+  }
+}
 
 beforeEach(() => {
   interactions = [perm, ask];
@@ -196,4 +210,32 @@ it("blocks a review card's Allow from the notification but keeps quick Deny (#44
   expect(answerCard).toHaveBeenCalledWith(top, denyBody());
   answers[0]!({ ok: true, already: false });
   await settle();
+});
+
+it("opens the card for Allow when an outward body is incomplete, and keeps Deny quick", () => {
+  const missing: Interaction = { ...perm, tool_name: "message_send" };
+  const truncated: Interaction = { ...perm, tool_name: "Bash", outward_write: true, message_preview: { body: "prefix", truncated: true, truncation_reason: "preview_cap", original_runes: 900 } };
+  const blankDraft: Interaction = { ...perm, outward_write: true, editable_text: "   " };
+  for (const ix of [missing, truncated, blankDraft]) {
+    expect(planClick(note("allow", ix.id), [ix], Date.now())).toBeUndefined();
+    expect(planClick(note("deny", ix.id), [ix], Date.now())).toEqual({ ix, allow: false, body: denyBody() });
+  }
+  const complete: Interaction = { ...perm, tool_name: "message_send", message_preview: { body: "Ship it" } };
+  withOutwardConfirmationOff(() => {
+    expect(planClick(note("allow", complete.id), [complete], Date.now())).toEqual({ ix: complete, allow: true, body: allowBody() });
+  });
+});
+
+it("opens the card for Allow on incomplete outward bodies even when outward confirmation is explicitly off", () => {
+  withOutwardConfirmationOff(() => {
+    const missing: Interaction = { ...perm, id: "p_missing", tool_name: "message_send" };
+    const truncated: Interaction = { ...perm, id: "p_truncated", tool_name: "Bash", outward_write: true, message_preview: { body: "prefix", truncated: true, truncation_reason: "preview_cap", original_runes: 900 } };
+    const blankDraft: Interaction = { ...perm, id: "p_blank", outward_write: true, editable_text: "   " };
+    for (const ix of [missing, truncated, blankDraft]) {
+      expect(planClick(note("allow", ix.id), [ix], Date.now())).toBeUndefined();
+      expect(planClick(note("deny", ix.id), [ix], Date.now())).toEqual({ ix, allow: false, body: denyBody() });
+    }
+    const complete: Interaction = { ...perm, id: "p_complete", tool_name: "message_send", message_preview: { body: "Ship it" } };
+    expect(planClick(note("allow", complete.id), [complete], Date.now())).toEqual({ ix: complete, allow: true, body: allowBody() });
+  });
 });

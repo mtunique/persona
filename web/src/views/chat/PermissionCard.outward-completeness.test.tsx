@@ -136,6 +136,46 @@ describe("outbound message completeness on the card", () => {
     await flush();
     expect(api.calls.at(-1)).toMatchObject({ allow: true, edited_text: "New draft ZEBRA" });
   });
+
+  it("falls back to the canonical preview body when the edited draft is blank", async () => {
+    show({ editable_text: "Original draft", message_preview: { body: "Original draft" } });
+    await flush();
+    const editButton = [...host.querySelectorAll<HTMLButtonElement>("[data-permission-text] button")]
+      .find((b) => b.textContent?.includes(t("chat-interactions.edit_text")))!;
+    act(() => editButton.click());
+    await flush();
+    const textarea = host.querySelector<HTMLTextAreaElement>("[data-permission-text] textarea")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(textarea, "   ");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const hideButton = [...host.querySelectorAll<HTMLButtonElement>("[data-permission-text] button")]
+      .find((b) => b.textContent?.includes(t("chat-interactions.hide_edit")))!;
+    act(() => hideButton.click());
+    await flush();
+    expect(bodyBlock()?.textContent).toBe("Original draft");
+    expect(allowButton().disabled).toBe(true);
+  });
+
+  it("keeps truncation metadata visible and allows the complete editable draft", async () => {
+    show({
+      editable_text: "Complete draft ZEBRA",
+      message_preview: { body: "cut prefix", truncated: true, truncation_reason: "preview_cap", original_runes: 9001 },
+    });
+    await flush();
+    expect(bodyBlock()?.textContent).toBe("Complete draft ZEBRA");
+    expect(host.querySelector("[data-message-preview-blocked]")).toBeNull();
+    const note = host.querySelector("[data-message-preview-truncated-note]")!;
+    expect(note.textContent).toContain("preview_cap");
+    expect(note.textContent).toContain("9001");
+    expect(note.getAttribute("data-message-preview-truncation-reason")).toBe("preview_cap");
+    expect(note.getAttribute("data-message-preview-original-runes")).toBe("9001");
+    expect(allowButton().disabled).toBe(false);
+    act(() => allowButton().click());
+    await flush();
+    expect(api.calls).toEqual([{ allow: true }]);
+  });
 });
 
 it("shows subject, body and attachment names together when the message has text", async () => {

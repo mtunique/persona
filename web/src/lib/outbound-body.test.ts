@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { outboundApprovalAllowed, outboundBodyReview } from "./outbound-body";
+import { isOutwardCard, outboundApprovalAllowed, outboundBodyReview } from "./outbound-body";
 import type { Interaction } from "./types";
 
 const base: Interaction = {
   id: "ix", machine_id: "m", session_id: "s", kind: "permission", tool_name: "message_send",
 };
+const ordinary: Interaction = { ...base, tool_name: "Bash" };
+const OUTWARD_CHANNELS = ["message_send", "larkx_send", "larkx_send_dm", "larkx_edit", "mail_send", "collab_send", "mcp_outward", "larkcli"];
 
 describe("outboundBodyReview", () => {
   it("shows a complete body and allows it", () => {
@@ -47,16 +49,48 @@ describe("outboundBodyReview", () => {
     expect(r?.reasonKey).toBe("approval-action.message_preview_missing");
   });
 
-  it("treats a complete editable draft as the trusted full text even if the preview was cut", () => {
-    const ix: Interaction = { ...base, editable_text: "full draft", message_preview: { body: "cut", truncated: true } };
-    expect(outboundBodyReview(ix)?.blocked).toBe(false);
+  it("treats a complete editable draft as the trusted full text even if the preview was cut, keeping its metadata", () => {
+    const ix: Interaction = {
+      ...base,
+      editable_text: "full draft",
+      message_preview: { body: "cut", truncated: true, truncation_reason: "preview_cap", original_runes: 9001 },
+    };
+    const r = outboundBodyReview(ix);
+    expect(r?.blocked).toBe(false);
+    expect(r?.truncated).toBe(true);
+    expect(r?.truncationReason).toBe("preview_cap");
+    expect(r?.originalRunes).toBe(9001);
     expect(outboundApprovalAllowed(ix)).toBe(true);
   });
 
-  it("does not gate preview-less outward cards, decision_class alone, or ordinary cards", () => {
-    expect(outboundBodyReview({ ...base, outward_write: true })).toBeNull();
-    expect(outboundBodyReview({ ...base, decision_class: "outward" })).toBeNull();
-    expect(outboundBodyReview(base)).toBeNull();
-    expect(outboundApprovalAllowed({ ...base, decision_class: "outward" })).toBe(true);
+  it("blocks an outward flag or one of the eight channels when preview is absent and editable text is blank", () => {
+    for (const ix of [
+      { ...base, tool_name: "Bash", outward_write: true },
+      ...OUTWARD_CHANNELS.map((tool_name) => ({ ...base, tool_name })),
+      { ...base, tool_name: "Bash", outward_write: true, editable_text: "   \n\t" },
+      { ...base, outward_write: true, editable_text: "" },
+    ]) {
+      const r = outboundBodyReview(ix);
+      expect(r?.blocked).toBe(true);
+      expect(r?.reasonKey).toBe("approval-action.message_preview_missing");
+      expect(outboundApprovalAllowed(ix)).toBe(false);
+    }
+  });
+
+  it("does not gate decision_class alone or ordinary preview-less cards", () => {
+    expect(outboundBodyReview({ ...ordinary, decision_class: "outward" })).toBeNull();
+    expect(outboundBodyReview(ordinary)).toBeNull();
+    expect(outboundApprovalAllowed({ ...ordinary, decision_class: "outward" })).toBe(true);
+    expect(outboundBodyReview({ ...ordinary, editable_text: "  " })).toBeNull();
+  });
+
+  it("detects outward cards from the flag, preview, non-blank editable text or outward channel", () => {
+    expect(isOutwardCard(ordinary)).toBe(false);
+    expect(isOutwardCard({ ...ordinary, outward_write: true })).toBe(true);
+    expect(isOutwardCard({ ...ordinary, message_preview: { body: "" } })).toBe(true);
+    expect(isOutwardCard({ ...ordinary, editable_text: " draft " })).toBe(true);
+    expect(isOutwardCard({ ...ordinary, editable_text: "  " })).toBe(false);
+    expect(isOutwardCard({ ...ordinary, tool_name: " LARKCLI " })).toBe(true);
+    for (const tool_name of OUTWARD_CHANNELS) expect(isOutwardCard({ ...ordinary, tool_name })).toBe(true);
   });
 });
