@@ -370,7 +370,7 @@ func TestSameBodyMergeSuppressesTailWhenAnyActiveNeedsNoCite(t *testing.T) {
 
 func TestSameBodyMergeKeepsDifferingConditionsSideBySide(t *testing.T) {
 	e1 := synthProjectEntry("tea-1", "先测水温再冲泡茶叶", "tearoom", "冲泡绿茶时", "冷泡茶除外")
-	e2 := synthProjectEntry("tea-2", "先测水温再冲泡茶叶", "pavilion", "冲泡岩茶时", "煮老茶除外")
+	e2 := synthProjectEntry("tea-2", "先测水温再冲泡茶叶", "tearoom", "冲泡岩茶时", "煮老茶除外")
 	ctx := settle.ClaimsContext{KnownProjects: []string{"tearoom", "pavilion"}}
 	r1, r2 := ReadingFromEntry(e1, ctx), ReadingFromEntry(e2, ctx)
 

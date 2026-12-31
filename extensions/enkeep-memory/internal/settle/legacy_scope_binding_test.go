@@ -50,6 +50,7 @@ func TestLegacyReachProjectUsesSameReview(t *testing.T) {
 	in.Reach = entry.ReachProject
 	in.Evidence = []entry.Evidence{{Source: "S8", Ref: "chats/synthetic", Workspace: "proj-alpha", Role: "user"}}
 	in.ScopeFacet = string(entry.Interaction)
+	in.ScopeOriginVersion = "daily/20@rules/5"
 	if app := ComputeApplicability(in); app.Place.Value == TriLimited {
 		t.Fatalf("old reach=project still bound: %+v", app.Place)
 	}

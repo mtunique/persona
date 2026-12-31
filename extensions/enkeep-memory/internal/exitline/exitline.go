@@ -2494,11 +2494,36 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 	}
 	var buckets []bucket
 	byKey := make(map[string]int, len(items))
+	bodyKeys := make([]string, len(items))
+	placeSigs := make([]string, len(items))
+	baseSigs := make(map[string]map[string]bool)
+	for i, it := range items {
+		bodyKeys[i] = BodyKey(it.Body)
+		if bodyKeys[i] == "" || opts.NoMergeSameBody {
+			continue
+		}
+		base := strings.TrimSpace(it.Lane) + "\x1f" + bodyKeys[i]
+		placeSigs[i] = itemPlaceSignature(it)
+		if placeSigs[i] != "" {
+			if baseSigs[base] == nil {
+				baseSigs[base] = map[string]bool{}
+			}
+			baseSigs[base][placeSigs[i]] = true
+		}
+	}
+	soleSig := make(map[string]string)
+	for base, sigs := range baseSigs {
+		if len(sigs) == 1 {
+			for sig := range sigs {
+				soleSig[base] = sig
+			}
+		}
+	}
 
-	for _, it := range items {
+	for i, it := range items {
 		stats.Total++
 		lane := strings.TrimSpace(it.Lane)
-		key := BodyKey(it.Body)
+		key := bodyKeys[i]
 		if key == "" {
 			buckets = append(buckets, bucket{lane: lane, key: "", items: []Item{it}})
 			continue
@@ -2507,7 +2532,12 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			buckets = append(buckets, bucket{lane: lane, key: key, items: []Item{it}})
 			continue
 		}
-		groupKey := lane + "\x1f" + itemPlaceSignature(it) + "\x1f" + key
+		base := lane + "\x1f" + key
+		placeSig := placeSigs[i]
+		if only, ok := soleSig[base]; ok {
+			placeSig = only
+		}
+		groupKey := base + "\x1f" + placeSig
 		if idx, ok := byKey[groupKey]; ok {
 			buckets[idx].items = append(buckets[idx].items, it)
 		} else {
