@@ -1629,7 +1629,10 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 			if !isDirectOwnerQuoteRow(st, ev) {
 				continue
 			}
-			// Only fresh owner-quoted correction evidence qualifies.
+			// Only fresh (0..7d) direct owner-quoted correction evidence qualifies:
+			// type=="correction" rows, or fast_hot entries carrying a fresh
+			// direct_self_correction owner quote (durable fast_hot + stale/ordinary
+			// quotes never earn the correction boost).
 			if isCorr || (!ev.Reported && ev.Authority == entry.AuthDirectSelfCorrection) || st.EntryCorrectionForEvidence(e, ev) {
 				consider(ev.Day)
 			}

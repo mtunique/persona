@@ -1812,6 +1812,10 @@ func (s *State) EntryPassesBand0SecondaryGate(e *entry.Entry) bool {
 	return s.EntryBand0ExclusionReason(e) == ""
 }
 
+// EntryIsCorrectionForCount preserves the pre-relaxation correction meaning
+// for violation counts, hard promotion and weekly reports. A fast_hot marker
+// only means "requirement pending disposition"; durable calm statements also
+// need direct self-correction evidence before they count as corrections.
 func (s *State) EntryIsCorrectionForCount(e *entry.Entry) bool {
 	if e == nil || s.entryDiscarded(e) {
 		return false

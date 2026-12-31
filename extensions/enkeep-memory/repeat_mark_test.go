@@ -211,13 +211,17 @@ func TestRepeatThresholdHardUndoAndMissingEntry(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	evidenceAfterLater := len(a.ledgerSnapshot().Rules[r.ID].EvidenceIDs)
 	if err := callUndo(a, out["op_id"].(string)); err != nil {
 		t.Fatal(err)
 	}
 	restored := a.ledgerSnapshot().Rules[r.ID]
-	if restored.Status != ledger.StatusActive || restored.ViolationCount != 1 || len(restored.EvidenceIDs) < evidenceAfterLater {
-		t.Fatalf("undo status=%s count=%d evidence=%d/%d", restored.Status, restored.ViolationCount, len(restored.EvidenceIDs), evidenceAfterLater)
+	hasLater, hasMarked := false, false
+	for _, id := range restored.EvidenceIDs {
+		hasLater = hasLater || strings.Contains(id, "asks/later-same-day")
+		hasMarked = hasMarked || strings.Contains(id, "asks/synthetic-repeat")
+	}
+	if restored.Status != ledger.StatusActive || restored.ViolationCount != 1 || !hasLater || hasMarked {
+		t.Fatalf("undo status=%s count=%d later=%v marked=%v restored_ids=%v", restored.Status, restored.ViolationCount, hasLater, hasMarked, restored.EvidenceIDs)
 	}
 	if repeatWeeklyCount(st.S, e.ID) != beforeWeekly || repeatRouteCount(st.S, e.ID) != beforeRoute {
 		t.Fatal("undo did not restore correction counts")

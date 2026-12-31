@@ -547,6 +547,10 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		}
 		r.CounterEvents = appendSighting(r.CounterEvents, SightingEvent{ID: cid, Day: day, Quote: clipRunes(ev.Quote, 140)})
 	case RelViolation:
+		// Compute verified direct provenance and canonical sighting day FIRST so
+		// CanonicalSightingID, resolveLegacySightingID, violationKeyOwner,
+		// ViolationDays, LastViolationAt, and ViolationEvents stay aligned on
+		// the exact backing row's date and redacted-safe quote.
 		resolvedQuote := ev.Quote
 		if st != nil && resolvedQuote != "" {
 			resolvedQuote = st.QuoteOf(entry.Evidence{Quote: resolvedQuote})
@@ -1278,12 +1282,14 @@ type entryObservationOverride struct {
 	day      string
 }
 
-// AccountEntryToRuleWithPolicy accounts an entry through the normal builder into an explicit target.
+// AccountEntryToRuleWithPolicy accounts an entry through the normal builder but
+// forces an explicit target instead of text/provenance matching.
 func AccountEntryToRuleWithPolicy(s *State, st *store.State, e *entry.Entry, rel, asOfDay string, pol Policy, ruleID string) AccountResult {
 	return accountFromEntryWithPolicyOpts(s, st, e, rel, asOfDay, pol, true, entryObservationOverride{ruleID: ruleID})
 }
 
-// AccountEvidenceToRuleWithPolicy accounts one exact backing evidence row into the target rule.
+// AccountEvidenceToRuleWithPolicy replays one exact backing evidence row through
+// the same observation builder and forces its ledger target.
 func AccountEvidenceToRuleWithPolicy(s *State, st *store.State, e *entry.Entry, ev entry.Evidence, quote, rel, asOfDay, ruleID string) AccountResult {
 	return accountFromEntryWithPolicyOpts(s, st, e, rel, asOfDay, DefaultPolicy(), true,
 		entryObservationOverride{evidence: &ev, quote: quote, ruleID: ruleID, day: dayPrefix(ev.Day)})
