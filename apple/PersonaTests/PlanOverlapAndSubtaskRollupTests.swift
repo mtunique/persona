@@ -167,8 +167,8 @@ struct PlanOverlapAndSubtaskRollupTests {
         let requests = hub.sent("POST", path)
         #expect(requests.count == 2)
         let emptyData = try #require(requests[0].body)
-        let populatedData = try #require(requests[1].body)
         let empty = try #require(try JSONSerialization.jsonObject(with: emptyData) as? [String: Any])
+        let populatedData = try #require(requests[1].body)
         let populated = try #require(try JSONSerialization.jsonObject(with: populatedData) as? [String: Any])
         #expect(empty["skip_indices"] == nil && empty["allow_overlap_indices"] == nil)
         #expect(populated["skip_indices"] as? [Int] == [0, 2])
@@ -188,8 +188,8 @@ struct PlanOverlapAndSubtaskRollupTests {
         _ = try await store.previewPlanPermissions(plan, api: hub.client)
         let requests = hub.sent("POST", path)
         let bodyData = try #require(requests.first?.body)
-        let emptyData = try #require(requests.last?.body)
         let body = try #require(try JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+        let emptyData = try #require(requests.last?.body)
         let empty = try #require(try JSONSerialization.jsonObject(with: emptyData) as? [String: Any])
         #expect(body["skip_indices"] as? [Int] == [0])
         #expect(body["allow_overlap_indices"] as? [Int] == [1])
@@ -360,8 +360,8 @@ struct PlanOverlapAndSubtaskRollupTests {
         await permission.startChecked(plan, store: store, api: hub.client)?.value
 
         let directData = try #require(hub.sent("POST", startPath).first?.body)
-        let permissionData = try #require(hub.sent("POST", permissionPath).first?.body)
         let directBody = try #require(try JSONSerialization.jsonObject(with: directData) as? [String: Any])
+        let permissionData = try #require(hub.sent("POST", permissionPath).first?.body)
         let permissionBody = try #require(try JSONSerialization.jsonObject(with: permissionData) as? [String: Any])
         for (name, body) in [("direct", directBody), ("permission", permissionBody)] {
             #expect(body["skip_indices"] as? [Int] == [1], "\(name) skips the second suspected row")
