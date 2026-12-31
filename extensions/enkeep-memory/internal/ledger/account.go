@@ -547,10 +547,6 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		}
 		r.CounterEvents = appendSighting(r.CounterEvents, SightingEvent{ID: cid, Day: day, Quote: clipRunes(ev.Quote, 140)})
 	case RelViolation:
-		// Compute verified direct provenance and canonical sighting day FIRST so
-		// CanonicalSightingID, resolveLegacySightingID, violationKeyOwner,
-		// ViolationDays, LastViolationAt, and ViolationEvents stay aligned on
-		// the exact backing row's date and redacted-safe quote.
 		resolvedQuote := ev.Quote
 		if st != nil && resolvedQuote != "" {
 			resolvedQuote = st.QuoteOf(entry.Evidence{Quote: resolvedQuote})
@@ -584,8 +580,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 				Authority:    ev.Authority,
 				Quote:        resolvedQuote,
 			}
-			verifiedDirect = entry.SupervisorRepeatDay(hydrateEntry, evDay) != "" ||
-				entry.IsDirectUserCorrectionEvidenceResolved(row, hint, resolvedQuote, true)
+			verifiedDirect = entry.IsDirectUserCorrectionEvidenceResolved(row, hint, resolvedQuote, true)
 		}
 		sightingDay := day
 		if verifiedDirect {
@@ -1283,17 +1278,15 @@ type entryObservationOverride struct {
 	day      string
 }
 
-// AccountEntryToRuleWithPolicy accounts an entry through the normal builder but
-// forces an explicit target instead of text/provenance matching.
+// AccountEntryToRuleWithPolicy accounts an entry through the normal builder into an explicit target.
 func AccountEntryToRuleWithPolicy(s *State, st *store.State, e *entry.Entry, rel, asOfDay string, pol Policy, ruleID string) AccountResult {
 	return accountFromEntryWithPolicyOpts(s, st, e, rel, asOfDay, pol, true, entryObservationOverride{ruleID: ruleID})
 }
 
-// AccountEvidenceToRuleWithPolicy replays one exact backing evidence row through
-// the same observation builder and forces its ledger target.
+// AccountEvidenceToRuleWithPolicy accounts one exact backing evidence row into the target rule.
 func AccountEvidenceToRuleWithPolicy(s *State, st *store.State, e *entry.Entry, ev entry.Evidence, quote, rel, asOfDay, ruleID string) AccountResult {
 	return accountFromEntryWithPolicyOpts(s, st, e, rel, asOfDay, DefaultPolicy(), true,
-		entryObservationOverride{evidence: &ev, quote: quote, ruleID: ruleID})
+		entryObservationOverride{evidence: &ev, quote: quote, ruleID: ruleID, day: dayPrefix(ev.Day)})
 }
 
 func accountFromEntryWithPolicyOpts(s *State, st *store.State, e *entry.Entry, rel, asOfDay string, pol Policy, deriveScenarioTags bool, overrides ...entryObservationOverride) AccountResult {
@@ -1351,9 +1344,6 @@ func accountFromEntryWithPolicyOpts(s *State, st *store.State, e *entry.Entry, r
 		day = dayPrefix(latestEv.Day)
 	}
 	datelessMultiRow := st.EntryEvidenceCount(e) > 1 && dayPrefix(latestEv.Day) == "" && dayPrefix(e.Last) != ""
-	if evDay := dayPrefix(latestEv.Day); evDay != "" && entry.SupervisorRepeatDay(e, evDay) != "" {
-		rel = RelViolation
-	}
 	scene := strings.TrimSpace(latestEv.Ref)
 	if scope != "global" && scene == "" {
 		scene = scope

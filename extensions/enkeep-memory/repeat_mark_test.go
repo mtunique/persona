@@ -122,6 +122,122 @@ func TestDirectCorrectionSurvivesUnmarkedMergeAndDiscard(t *testing.T) {
 	}
 }
 
+func repeatWeeklyCount(st *store.State, id string) int {
+	n := 0
+	for _, stat := range overview.ContractViolations(st, nil, "2026-12-01", "2026-12-31", 0) {
+		if stat.ID == id {
+			n += stat.Recurrences
+		}
+	}
+	return n
+}
+
+func repeatRouteCount(st *store.State, id string) int {
+	events, _, _ := ledger.ViolationRouteV07(st, []string{id}, "2026-12-29")
+	return len(events)
+}
+
+func TestRepeatDecisionWritesExactEvidenceForMergeAndNewRule(t *testing.T) {
+	day := "2026-12-28"
+	e := repeatToolEntry("entry-repeat-merge-ledger", day)
+	e.Last = "2026-12-29"
+	e.Evidence = append(e.Evidence, entry.Evidence{Source: entry.SrcRecording, Ref: "recordings/same-day-unverified", Day: day,
+		Who: "", Role: "", Quote: "Synthetic unverified same-day row"})
+	keep := dispRule("rule-repeat-keep", ledger.StatusActive)
+	drop := dispRule("rule-repeat-drop", ledger.StatusActive)
+	e.LedgerRef = drop.ID
+	a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e}, keep, drop)
+	out, err := callDecide(a, dispositionDecision{Action: "merge", KeepID: keep.ID, DropIDs: []string{drop.ID}, Repeat: true,
+		CorrectionIDs: []string{e.ID}, ExpectedRevisions: map[string]uint64{keep.ID: keep.Revision, drop.ID: drop.Revision}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := a.ledgerSnapshot().Rules[keep.ID]
+	if r.ViolationCount != 1 || len(r.ViolationDays) != 1 || r.ViolationDays[0] != day || r.ViolationEvents[0].VerifiedDirect {
+		t.Fatalf("exact evidence accounting count=%d days=%v verified=%v", r.ViolationCount, r.ViolationDays, r.ViolationEvents)
+	}
+	unverified := e.Evidence[1]
+	if st.S.EntryCorrectionForEvidence(st.S.Entries[e.ID], unverified) {
+		t.Fatal("unverified same-day evidence was admitted as a repeat")
+	}
+	if err := callUndo(a, out["op_id"].(string)); err != nil {
+		t.Fatal(err)
+	}
+
+	newEntry := repeatToolEntry("entry-repeat-new-rule", day)
+	a2, _ := newDispositionApp(t, map[string]*entry.Entry{newEntry.ID: newEntry})
+	out2, err := callDecide(a2, dispositionDecision{Action: "harden", Repeat: true, CorrectionIDs: []string{newEntry.ID},
+		Text: "Synthetic repeat-created rule"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = out2
+	for _, rule := range a2.ledgerSnapshot().Rules {
+		if rule.ViolationCount == 1 && len(rule.ViolationDays) == 1 && rule.ViolationDays[0] == day {
+			return
+		}
+	}
+	t.Fatal("new repeat rule did not record exactly one violation on the evidence day")
+}
+
+func TestRepeatThresholdHardUndoAndMissingEntry(t *testing.T) {
+	day := "2026-12-28"
+	e := repeatToolEntry("entry-repeat-threshold", day)
+	r := dispRule("rule-repeat-threshold", ledger.StatusActive)
+	r.ViolationIDs = []string{"old-violation"}
+	r.ViolationEvents = []ledger.SightingEvent{{ID: "old-violation", Day: day, Quote: "Synthetic old violation"}}
+	r.ViolationCount = 1
+	r.RecentViol14d = 1
+	a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e}, r)
+	beforeWeekly, beforeRoute := repeatWeeklyCount(st.S, e.ID), repeatRouteCount(st.S, e.ID)
+	out, err := callDecide(a, dispositionDecision{Action: "harden", RuleID: r.ID, Repeat: true,
+		CorrectionIDs: []string{e.ID}, ExpectedRevision: dispRev(r.Revision)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := a.ledgerSnapshot().Rules[r.ID]
+	if after.Status != ledger.StatusHard || after.ViolationCount != 2 || !ledger.MeetsHardViolationThreshold(after, "2026-12-29") {
+		t.Fatalf("threshold hard status=%s count=%d", after.Status, after.ViolationCount)
+	}
+	if repeatWeeklyCount(st.S, e.ID) <= beforeWeekly || repeatRouteCount(st.S, e.ID) <= beforeRoute {
+		t.Fatal("five-place correction counts did not increase after repeat")
+	}
+	e.Evidence = append(e.Evidence, entry.Evidence{Source: entry.SrcAsk, Ref: "asks/later-same-day", Day: day,
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Quote: "Synthetic later ordinary sentence"})
+	if err := a.ledgerHolder().Update(func(ls *ledger.State) (bool, error) {
+		ledger.AccountEntryToRuleWithPolicy(ls, st.S, e, ledger.RelReinforce, day, ledger.DefaultPolicy(), r.ID)
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	evidenceAfterLater := len(a.ledgerSnapshot().Rules[r.ID].EvidenceIDs)
+	if err := callUndo(a, out["op_id"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	restored := a.ledgerSnapshot().Rules[r.ID]
+	if restored.Status != ledger.StatusActive || restored.ViolationCount != 1 || len(restored.EvidenceIDs) < evidenceAfterLater {
+		t.Fatalf("undo status=%s count=%d evidence=%d/%d", restored.Status, restored.ViolationCount, len(restored.EvidenceIDs), evidenceAfterLater)
+	}
+	if repeatWeeklyCount(st.S, e.ID) != beforeWeekly || repeatRouteCount(st.S, e.ID) != beforeRoute {
+		t.Fatal("undo did not restore correction counts")
+	}
+
+	routeEntry := repeatToolEntry("entry-repeat-missing-undo", day)
+	a2, st2 := newDispositionApp(t, map[string]*entry.Entry{routeEntry.ID: routeEntry})
+	out2, err := callDecide(a2, repeatRouteDecision(routeEntry.ID, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(st2.S.Entries, routeEntry.ID)
+	if err := callUndo(a2, out2["op_id"].(string)); err == nil || !strings.Contains(err.Error(), "unavailable outside hot memory") {
+		t.Fatalf("missing-entry undo error=%v", err)
+	}
+	op, _ := a2.ledgerHolder().Snapshot().DispositionOperation(out2["op_id"].(string))
+	if op.UndoneAt != "" {
+		t.Fatal("ledger undo committed despite missing entry")
+	}
+}
+
 func TestAbsentMemberSummaryStaysAbsentAcrossRepeatMarkAndUndo(t *testing.T) {
 	day := "2026-12-28"
 	e := repeatToolEntry("entry-repeat-no-summary", day)
@@ -197,7 +313,10 @@ func TestRepeatRouteCountsInWeeklyViolationRouteAndMemberSummaryThenUndo(t *test
 	if d := decided.LatestDisposition(); d == nil || !d.Repeat || d.PendingDay != day {
 		t.Fatalf("disposition=%+v", d)
 	}
-	if !st.S.EntryCorrectionForDay(decided, day) || st.S.EntryCorrectionForDay(decided, "2026-12-27") {
+	ev := decided.Evidence[0]
+	otherDay := ev
+	otherDay.Day = "2026-12-27"
+	if !st.S.EntryCorrectionForEvidence(decided, ev) || st.S.EntryCorrectionForEvidence(decided, otherDay) {
 		t.Fatal("repeat must count only its own day")
 	}
 	if !weekly() || routeEvents() != 1 || corrRefs() != 0 {

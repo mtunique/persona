@@ -32,11 +32,13 @@ func TestSupervisorRepeatRecordDrivesVerifiedViolationOnce(t *testing.T) {
 	ls.Rules[r.ID] = r
 	marked := markedRepeatEntry(e, day)
 
-	AccountEntryToRuleWithPolicy(ls, st, marked, RelReinforce, day, DefaultPolicy(), r.ID)
+	ev := marked.Evidence[0]
+	AccountEvidenceToRuleWithPolicy(ls, st, marked, ev, ev.Quote, RelViolation, day, r.ID)
 	if r.ViolationCount != 1 || len(r.ViolationEvents) != 1 || !r.ViolationEvents[0].VerifiedDirect {
 		t.Fatalf("first repeat count=%d events=%+v", r.ViolationCount, r.ViolationEvents)
 	}
-	AccountEntryToRuleWithPolicy(ls, st, marked, RelReinforce, day, DefaultPolicy(), r.ID)
+	ev := marked.Evidence[0]
+	AccountEvidenceToRuleWithPolicy(ls, st, marked, ev, ev.Quote, RelViolation, day, r.ID)
 	if r.ViolationCount != 1 || len(r.ViolationEvents) != 1 {
 		t.Fatalf("duplicate repeat doubled count=%d events=%d", r.ViolationCount, len(r.ViolationEvents))
 	}
@@ -44,7 +46,8 @@ func TestSupervisorRepeatRecordDrivesVerifiedViolationOnce(t *testing.T) {
 	second := markedRepeatEntry(e, "2026-12-29")
 	second.Last = "2026-12-29"
 	second.Evidence[0].Day = "2026-12-29"
-	AccountEntryToRuleWithPolicy(ls, st, second, RelReinforce, "2026-12-29", DefaultPolicy(), r.ID)
+	secondEv := second.Evidence[0]
+	AccountEvidenceToRuleWithPolicy(ls, st, second, secondEv, secondEv.Quote, RelViolation, "2026-12-29", r.ID)
 	if r.ViolationCount != 2 || !MeetsHardViolationThreshold(r, "2026-12-29") {
 		t.Fatalf("second day count=%d recent=%d threshold=%v", r.ViolationCount, r.RecentViol14d, MeetsHardViolationThreshold(r, "2026-12-29"))
 	}
@@ -55,5 +58,14 @@ func TestSupervisorRepeatRecordDrivesVerifiedViolationOnce(t *testing.T) {
 	AccountEntryToRuleWithPolicy(ls, st, unmarked, RelReinforce, day, DefaultPolicy(), r2.ID)
 	if r2.ViolationCount != 0 || len(r2.ViolationIDs) != 0 {
 		t.Fatalf("unmarked calm statement became violation: %+v", r2)
+	}
+
+	counter := repeatLedgerEntry("i-repeat-counter", day)
+	r3 := &LedgerRule{ID: counter.LedgerRef, Kind: KindRule, Scope: "global", Status: StatusActive}
+	ls.Rules[r3.ID] = r3
+	counterEv := counter.Evidence[0]
+	AccountEvidenceToRuleWithPolicy(ls, st, counter, counterEv, counterEv.Quote, RelCounter, day, r3.ID)
+	if len(r3.CounterIDs) != 1 || r3.ViolationCount != 0 {
+		t.Fatalf("counter relation changed: counters=%d violations=%d", len(r3.CounterIDs), r3.ViolationCount)
 	}
 }

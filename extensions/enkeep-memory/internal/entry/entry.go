@@ -336,19 +336,6 @@ func (e *Entry) LatestDisposition() *DispositionRecord {
 	return nil
 }
 
-// CorrectionDay is the pending day, or the latest non-discard disposition's occurrence day.
-// Discard means the item was judged not to be a requirement and does not preserve correction counts.
-func CorrectionDay(e *Entry) string {
-	if d := FastHotDay(e); d != "" {
-		return d
-	}
-	if d := e.LatestDisposition(); d != nil && d.Action != "discard" {
-		return d.PendingDay
-	}
-	return ""
-}
-
-// SupervisorRepeatDay returns the newest repeat-mark day matching day; an empty day matches any occurrence.
 func SupervisorRepeatDay(e *Entry, day string) string {
 	latest := ""
 	if e == nil {

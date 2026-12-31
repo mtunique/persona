@@ -359,12 +359,6 @@ func (s *State) UndoDisposition(id, at string, st *store.State) ([]string, error
 	}
 	for _, rp := range replays {
 		for _, item := range rp.items {
-			if item.entry != nil && entry.SupervisorRepeatDay(item.entry, "") != "" {
-				item.entry = item.entry.Clone()
-				item.entry.Verdicts = slices.DeleteFunc(item.entry.Verdicts, func(v entry.Verdict) bool {
-					return v.Disposition != nil && v.Disposition.OpID == op.ID
-				})
-			}
 			if item.ev == nil {
 				AccountEntryToRuleWithPolicy(trial, st, item.entry, item.rel, at, DefaultPolicy(), item.targetRuleID)
 			} else {

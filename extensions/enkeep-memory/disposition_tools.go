@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -54,6 +53,7 @@ type dispositionDecision struct {
 	Reason            string            `json:"reason"`
 	Repeat            bool              `json:"repeat"`
 	Executors         []string          `json:"executors"`
+	verified          map[string]entry.Evidence
 }
 
 type dispositionArgs struct {
@@ -103,17 +103,17 @@ func ruleForCorrection(ls *ledger.State, e *entry.Entry) *ledger.LedgerRule {
 	return ls.Rules[best]
 }
 
-func originalCorrectionQuote(st *store.State, e *entry.Entry, day string) (string, bool) {
+func originalCorrectionQuote(st *store.State, e *entry.Entry, day string) (entry.Evidence, string, bool) {
 	for _, ev := range st.EntryEvidence(e) {
 		if day != "" && !strings.HasPrefix(ev.Day, day) {
 			continue
 		}
 		q := strings.TrimSpace(st.QuoteOf(ev))
 		if q != "" && entry.IsVerifiedOwnerEvidenceResolved(ev, st.QuoteHint(ev.Ref), q, true) {
-			return q, true
+			return ev, q, true
 		}
 	}
-	return "", false
+	return entry.Evidence{}, "", false
 }
 
 func dispositionJSON(v any) (string, error) {
@@ -257,7 +257,7 @@ func (a *app) correctionListTool(raw json.RawMessage) (string, error) {
 		if r := ruleForCorrection(ls, e); r != nil {
 			item["rule_id"], item["revision"] = r.ID, r.Revision
 		}
-		if q, ok := originalCorrectionQuote(st, e, ""); ok {
+		if _, q, ok := originalCorrectionQuote(st, e, ""); ok {
 			item["original_quote"] = q
 		} else {
 			item["quote_unavailable"] = true
@@ -356,7 +356,8 @@ func (a *app) validateDispositions(ls *ledger.State, st *store.State, ds []dispo
 	}
 	seenCorrections := map[string]bool{}
 	seenRules := map[string]bool{}
-	for _, d := range ds {
+	for i := range ds {
+		d := ds[i]
 		if len([]rune(strings.TrimSpace(d.Reason))) > 300 {
 			return errors.New("reason must be at most 300 characters")
 		}
@@ -376,8 +377,14 @@ func (a *app) validateDispositions(ls *ledger.State, st *store.State, ds []dispo
 				if day == "" {
 					return fmt.Errorf("repeat requires an occurrence day for correction %s", cid)
 				}
-				if _, ok := originalCorrectionQuote(st, e, day); !ok {
+				if ev, _, ok := originalCorrectionQuote(st, e, day); !ok {
 					return fmt.Errorf("repeat requires a verified owner quote on %s for correction %s", day, cid)
+				} else {
+					if d.verified == nil {
+						d.verified = map[string]entry.Evidence{}
+						ds[i].verified = d.verified
+					}
+					d.verified[cid] = ev
 				}
 			}
 		}
@@ -530,7 +537,10 @@ func attachCorrectionsToTarget(ls *ledger.State, st *store.State, r *ledger.Ledg
 		if linked != nil && linked.ID != r.ID && !drops[linked.ID] {
 			return fmt.Errorf("correction %s belongs to other rule %s; name it in drop_ids or retry without correction_ids", e.ID, linked.ID)
 		}
-		if linked == nil || d.Repeat {
+		if d.Repeat {
+			q := d.verified[correctionEntryID(cid)]
+			ledger.AccountEvidenceToRuleWithPolicy(ls, st, e, q, strings.TrimSpace(st.QuoteOf(q)), ledger.RelViolation, day, r.ID)
+		} else if linked == nil {
 			ledger.AccountEntryToRuleWithPolicy(ls, st, e, "reinforce", day, ledger.DefaultPolicy(), r.ID)
 		}
 	}
@@ -592,8 +602,6 @@ func (a *app) dispositionWriteTool(ctx context.Context, raw json.RawMessage) (st
 	op := ledger.RetirementOperation{ID: ledger.NewLocalRetirementOpID(0), At: now}
 	results := []map[string]any{}
 	links := map[string]string{}
-	accountSt := *st
-	accountSt.Entries = maps.Clone(st.Entries)
 	prepared := map[string]entry.Verdict{}
 	for _, d := range in.Decisions {
 		rec := &entry.DispositionRecord{OpID: op.ID, Action: d.Action, Destination: d.Destination, Target: d.Target,
@@ -605,12 +613,6 @@ func (a *app) dispositionWriteTool(ctx context.Context, raw json.RawMessage) (st
 			one.PendingDay = correctionPendingDay(e)
 			verdict := entry.Verdict{Mark: entry.DispositionVerdictMark, By: ledger.ConfirmedBySupervisor, At: now, Note: one.Reason, Disposition: &one}
 			prepared[id] = verdict
-			if d.Repeat {
-				cp := e.Clone()
-				cp.Evidence = st.EntryEvidence(e)
-				cp.Verdicts = append(cp.Verdicts, verdict)
-				accountSt.Entries[id] = cp
-			}
 		}
 	}
 	err := h.Update(func(ls *ledger.State) (bool, error) {
@@ -629,7 +631,13 @@ func (a *app) dispositionWriteTool(ctx context.Context, raw json.RawMessage) (st
 			r := ls.Resolve(rid)
 			if rid == "" {
 				cid := correctionEntryID(d.CorrectionIDs[0])
-				res := ledger.AccountFromEntryWithPolicy(ls, &accountSt, accountSt.Entries[cid], "reinforce", day, ledger.DefaultPolicy())
+				var res ledger.AccountResult
+				if d.Repeat {
+					q := d.verified[cid]
+					res = ledger.AccountEvidenceToRuleWithPolicy(ls, st, st.Entries[cid], q, strings.TrimSpace(st.QuoteOf(q)), ledger.RelViolation, day, "")
+				} else {
+					res = ledger.AccountFromEntryWithPolicy(ls, st, st.Entries[cid], "reinforce", day, ledger.DefaultPolicy())
+				}
 				if res.RuleID == "" || !res.Created {
 					return false, fmt.Errorf("correction matched existing rule %s; retry with rule_id", res.RuleID)
 				}
@@ -639,7 +647,7 @@ func (a *app) dispositionWriteTool(ctx context.Context, raw json.RawMessage) (st
 				return false, errors.New("rule disappeared during batch")
 			}
 			if d.Action == "merge" || d.Action == "harden" || d.Action == "catalog" || d.Action == "rewrite" || d.Action == "route" {
-				if err := attachCorrectionsToTarget(ls, &accountSt, r, d, day); err != nil {
+				if err := attachCorrectionsToTarget(ls, st, r, d, day); err != nil {
 					return false, err
 				}
 			}

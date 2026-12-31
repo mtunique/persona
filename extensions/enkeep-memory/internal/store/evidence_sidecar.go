@@ -1812,40 +1812,56 @@ func (s *State) EntryPassesBand0SecondaryGate(e *entry.Entry) bool {
 	return s.EntryBand0ExclusionReason(e) == ""
 }
 
-// EntryIsCorrectionForCount preserves the pre-relaxation correction meaning
-// for violation counts, hard promotion and weekly reports. A fast_hot marker
-// only means "requirement pending disposition"; durable calm statements also
-// need direct self-correction evidence before they count as corrections.
 func (s *State) EntryIsCorrectionForCount(e *entry.Entry) bool {
-	return s.EntryCorrectionForDay(e, "")
-}
-
-// EntryCorrectionForDay additionally honors a supervisor repeat mark only on its own occurrence day.
-// The ordinary correction path is unchanged and still counts every evidence day.
-func (s *State) EntryCorrectionForDay(e *entry.Entry, day string) bool {
-	if entry.SupervisorRepeatDay(e, day) != "" {
-		return true
-	}
-	if e == nil {
+	if e == nil || s.entryDiscarded(e) {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(e.Type), "correction") {
-		return true
-	}
-	if entry.CorrectionDay(e) == "" || s == nil {
-		return false
-	}
-	return s.EntryPassesBand0SecondaryGate(e) && s.EntryHasDirectSelfCorrection(e)
+	return strings.EqualFold(strings.TrimSpace(e.Type), "correction") || s.entryOrdinaryCorrection(e) || entry.SupervisorRepeatDay(e, "") != ""
 }
 
-// EntryCorrectionDay returns the occurrence day used by weekly and recall freshness,
-// falling back to a supervisor repeat day only when the ordinary correction path does not qualify.
+func (s *State) EntryCorrectionForEvidence(e *entry.Entry, ev entry.Evidence) bool {
+	if e == nil || s.entryDiscarded(e) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(e.Type), "correction") || s.entryOrdinaryCorrection(e) || s.supervisorMarkedEvidence(e, ev)
+}
+
+func (s *State) entryDiscarded(e *entry.Entry) bool {
+	d := e.ResolvedDisposition()
+	return d != nil && d.Action == "discard"
+}
+
+func (s *State) correctionDay(e *entry.Entry) string {
+	if d := entry.FastHotDay(e); d != "" {
+		return d
+	}
+	if d := e.ResolvedDisposition(); d != nil && d.Action != "discard" {
+		return d.PendingDay
+	}
+	return ""
+}
+
+func (s *State) entryOrdinaryCorrection(e *entry.Entry) bool {
+	return s != nil && s.correctionDay(e) != "" && s.EntryPassesBand0SecondaryGate(e) && s.EntryHasDirectSelfCorrection(e)
+}
+
+func (s *State) supervisorMarkedEvidence(e *entry.Entry, ev entry.Evidence) bool {
+	if s == nil || entry.SupervisorRepeatDay(e, ev.Day) == "" {
+		return false
+	}
+	q := strings.TrimSpace(s.QuoteOf(ev))
+	return q != "" && entry.IsVerifiedOwnerEvidenceResolved(ev, s.QuoteHint(ev.Ref), q, true)
+}
+
+// EntryCorrectionDay returns the freshness day used by weekly and recall.
 func (s *State) EntryCorrectionDay(e *entry.Entry) string {
-	day := entry.CorrectionDay(e)
-	if !s.EntryCorrectionForDay(e, day) {
-		day = entry.SupervisorRepeatDay(e, "")
+	if e == nil || s.entryDiscarded(e) {
+		return ""
 	}
-	return day
+	if strings.EqualFold(strings.TrimSpace(e.Type), "correction") || s.entryOrdinaryCorrection(e) {
+		return s.correctionDay(e)
+	}
+	return entry.SupervisorRepeatDay(e, "")
 }
 
 // EntryAllHistoryEvidence reports whether e has at least one evidence row and every row has Era == EraHistory,

@@ -207,7 +207,7 @@ func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classL
 				Workspace: strings.TrimSpace(ev.Workspace),
 				QuoteRef:  ev.QuoteRef,
 				QuoteHash: entry.QuoteNormHash(norm.Q(st.QuoteOf(ev))),
-				IsCorr:    isCorr && st.EntryCorrectionForDay(m, d),
+				IsCorr:    isCorr && st.EntryCorrectionForEvidence(m, ev),
 			}
 			if !fn(q) {
 				return false
@@ -566,7 +566,7 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 			if len(d) != 10 || (asOf != "" && d > asOf) {
 				continue
 			}
-			if !st.EntryCorrectionForDay(leaf, d) {
+			if !st.EntryCorrectionForEvidence(leaf, ev) {
 				continue
 			}
 			ident := ""
