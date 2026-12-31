@@ -600,6 +600,9 @@ func nucleus4KWhereUniversal(c Candidate, asOfDay string, opts ResidentOptions) 
 	if raw.Where.Mode == settle.WireModeLimited {
 		universal = false
 	}
+	if !c.Pending {
+		universal = raw.Where.Mode != settle.WireModeLimited
+	}
 	if !c.Pending || (universal && !readingScoped) {
 		return universal, true
 	}
