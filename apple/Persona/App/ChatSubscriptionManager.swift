@@ -427,6 +427,7 @@ final class ChatSubscriptionManager {
         #else
         let switchEpoch: UInt64 = 0
         #endif
+        let asked = model.botBlocks.ask()
         do {
             let answer = try await api.sessionListDetailAnswer(key, title: model.latest(key)?.title ?? "", includingArchived: true)
             guard current() else { return }
@@ -443,7 +444,7 @@ final class ChatSubscriptionManager {
                 #endif
                 return
             }
-            model.botBlocks.hear(sessions: [full], group: key.group)
+            model.botBlocks.hear(sessions: [full], group: key.group, asked: asked)
             if full.unlisted {
                 if retainedSessionKeys.contains(key) { dropRetainedSessionRow(key, in: model) }
                 if isSubscribed(key) || model.openChat == key || model.visibleSession == key || model.currentStore == key {

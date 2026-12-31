@@ -2367,7 +2367,7 @@ final class AppModel {
     /// nil or empty means every manager, and a missing held row is dropped as before.
     func landCompleteSessionList(_ rows: [Session], group: String, manager: String? = nil) {
         let rows = keepingUndeletedConversations(rows)
-        botBlocks.hear(sessions: rows, group: group)
+        botBlocks.know(sessions: rows, group: group)
         var updates = Dictionary(grouping: rows, by: \.machineRef)
         let delta = socket(group)?.state == .connected && features(group).contains(SessionPatch.feature) && !features(group).contains("sessions_list")
         for (ref, list) in updates {
@@ -2975,7 +2975,7 @@ final class AppModel {
             }
         case .interaction(let ix):
             botBlocks.hear(ix)
-            receiveLiveInteraction(withholdingBlocked(ix))
+            receiveLiveInteraction(withholdingBlocked(ix, toldAt: .now))
         case .botBlocked(let key):
             connection.caughtUp(Self.catchUpPart(key))
             botBlocks.refuse(.chat(key))
@@ -3383,7 +3383,7 @@ final class AppModel {
         }
         let liveInteractionGroups = Set(interactionStore.interactions.values.map(\.group))
         let restoredInteractions = restored.interactions.filter { activeGroups.contains($0.group) && !liveInteractionGroups.contains($0.group) }
-            .map(withholdingBlocked)
+            .map { withholdingBlocked($0, toldAt: .distantPast) }
         if !restoredInteractions.isEmpty {
             var nextInteractions = interactionStore.interactions
             var interactionsUpdated = false

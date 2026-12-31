@@ -185,7 +185,7 @@ extension AppModel {
     func replaceInteractions(_ group: String, _ list: [Interaction], askedAt: Date? = nil) {
         let sourceObservedAt = askedAt ?? .now
         for ix in list { botBlocks.hear(ix, askedAt: sourceObservedAt) }
-        let list = list.map(withholdingBlocked)
+        let list = list.map { withholdingBlocked($0, toldAt: sourceObservedAt) }
         let currentMap = interactionStore.interactions
         var all = currentMap.filter { $0.value.group != group }
         interactionStore.withDeferredLivePendingRefresh {
@@ -534,7 +534,7 @@ extension AppModel {
             back.bot = now.bot
             if now.isWithheld { back = back.withheld() }
         }
-        interactionStore.interactions[ix.uid] = withholdingBlocked(back)
+        interactionStore.interactions[ix.uid] = withholdingBlocked(back, toldAt: interactionStore.interactionSourceObservedAt[ix.uid] ?? .distantPast)
     }
 
     // MARK: Questions the assistant answered (#544)

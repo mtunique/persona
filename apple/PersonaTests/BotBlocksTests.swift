@@ -113,26 +113,167 @@ import PersonaWire
         #expect(blocks.subjects.isEmpty)
     }
 
-    @Test func aSessionOrACardSaysItWithoutTheRow() async throws {
-        let bySession = store()
-        bySession.hear(sessions: [try session("side", bot: ["id": "b-1", "name": "Helper", "blocked": true])], group: "")
-        #expect(bySession.shuts(chat: chat("side")))
-        #expect(bySession.bots == [try bot()])
+    private func helpers(_ blocks: BotBlocks, _ ids: String...) throws {
+        blocks.hear(sessions: try ids.map { try session($0, bot: ["id": "b-1", "name": "Helper", "home": $0 == "home"]) }, group: "")
+    }
 
-        let early = store() // a hub that has just started names the bot and not its id
-        early.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"]), try session("side", bot: ["id": "b-1", "name": "Helper"])], group: "")
-        early.hear(sessions: [try session("side", bot: ["id": "", "name": "Helper", "blocked": true])], group: "")
-        #expect(early.bots == [try bot()])
-        early.hear(sessions: [try session("home", bot: ["id": "", "name": "Helper"])], group: "")
-        for id in ["home", "side"] { #expect(early.shuts(chat: chat(id)), "\(id)") }
+    /// A side chat can work in a blocked folder of its own: its card, or the refusal of a request about it, is that chat's alone,
+    /// though the card names the bot. A list asked for later opens it, and neither the bot's row nor any row the app had does.
+    @Test(arguments: ["card", "refusal"]) func oneChatsWordIsThatChatsAlone(by way: String) async throws {
+        let blocks = store()
+        try helpers(blocks, "home", "side")
+        var far = try session("side", bot: ["id": "b-1", "name": "Helper"])
+        far.key = chat("side", on: "m2")
+        blocks.hear(sessions: [far, try session("side", bot: ["id": "b-1", "name": "Helper"], group: "work")], group: "")
+        world.lists = [chat("home"), chat("side")] // the app's list is as it was
+        let before = blocks.ask(), told = Date.now
+        if way == "card" { blocks.hear(try card("ix", chat: "side", blocked: true)) } else { blocks.refuse(.chat(chat("side"))) }
+        func alone(_ blocks: BotBlocks, _ what: String) {
+            #expect(blocks.subjects == [.chat(chat("side"))] && blocks.bots.isEmpty, "\(what)")
+        }
+        alone(blocks, "at once")
+        #expect(try !blocks.shuts(card("ix2", chat: "home", blocked: false), toldAt: told))
+        #expect(try blocks.shuts(card("ix3", chat: "side", blocked: false), toldAt: told)) // told before
+        #expect(try !blocks.shuts(card("ix3", chat: "side", blocked: false), toldAt: .now)) // told since: the card ends by itself
+        await CacheWrites.drain()
+        let again = store()
+        again.restore()
+        alone(again, "the app started again")
+        #expect(try again.shuts(card("ix3", chat: "side", blocked: false), toldAt: .distantPast)) // kept from the last run
 
-        let byCard = store()
-        byCard.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper", "home": true])], group: "")
-        byCard.hear(try card("ix", chat: "side", blocked: true))
-        for id in ["home", "side"] { #expect(byCard.shuts(chat: chat(id)), "\(id)") }
-        // Another card of the bot's, told before the block reached it, is shut with it.
-        #expect(byCard.shuts(try card("ix2", chat: "third", blocked: false)))
-        #expect(!byCard.shuts(try card("ix3", chat: "third", blocked: false, bot: "b-2")))
+        for blocks in [blocks, again] {
+            hear(try row(bot: ["botId": "b-1", "sessionId": "side", "waiting": [["id": "ix", "sessionId": "side"]]]), by: blocks)
+            alone(blocks, "the bot's row, which names it")
+            blocks.know(sessions: [try session("side", bot: ["id": "b-1", "name": "Helper"])], group: "")
+            alone(blocks, "a row the app had")
+            blocks.hear(sessions: [], group: "")
+            blocks.hear(sessions: [far], group: "")
+            alone(blocks, "lists without it")
+        }
+        blocks.hear(sessions: [try session("side", bot: ["id": "b-1", "name": "Helper"])], group: "", asked: before)
+        blocks.hear(chats: [chat("side")], of: try bot(), asked: before)
+        alone(blocks, "answers asked for before")
+        for blocks in [blocks, again] {
+            try helpers(blocks, "side")
+            #expect(blocks.subjects.isEmpty)
+        }
+        blocks.hear(try card("ix", chat: "side", blocked: true), askedAt: told) // a list of cards from the time of the block
+        #expect(blocks.subjects.isEmpty)
+    }
+
+    /// A page after the first is as old as the first: the hub froze them together.
+    @Test func aLaterPageOpensNothingThatWasShutSinceTheFirst() async throws {
+        let blocks = store(), side = [try session("side", bot: ["id": "b-1", "name": "Helper"])]
+        let old = blocks.ask(page: nil)
+        blocks.hear(page: [], next: "old-2", group: "", asked: old)
+        blocks.refuse(.chat(chat("side")))
+        for cursor in ["old-2", "unknown"] {
+            blocks.hear(page: side, next: "old-3", group: "", asked: blocks.ask(page: cursor))
+            #expect(blocks.shuts(chat: chat("side")), "\(cursor)")
+        }
+        blocks.hear(page: side, next: nil, group: "", asked: blocks.ask(page: "old-3"))
+        #expect(blocks.shuts(chat: chat("side")))
+        blocks.hear(page: [], next: "new-2", group: "", asked: blocks.ask(page: nil))
+        #expect(blocks.shuts(chat: chat("side"))) // not on it, which says nothing
+        blocks.hear(page: side, next: nil, group: "", asked: blocks.ask(page: "new-2"))
+        #expect(!blocks.shuts(chat: chat("side")))
+    }
+
+    /// The bot, one of its chats by a card, another by a refusal, and a row that names no bot: each is shut and opened for itself,
+    /// in any order.
+    @Test func restrictionsOnTopOfEachOtherEndEachByItself() async throws {
+        let own = "bot_orca-example:one", mine = "bot_mine:endpoint"
+        let shut: [(BotBlocks) throws -> Void] = [
+            { self.hear(try self.row(bot: ["botId": "b-1", "blocked": true]), by: $0) },
+            { self.hear(try self.hand(["blocked": true]), by: $0) },
+            { $0.hear(try self.card("ix", chat: "side", blocked: true)) },
+            { $0.refuse(.chat(self.chat("home"))) },
+        ]
+        let lift: [(BotBlocks) throws -> Void] = [
+            { self.hear(try self.row(bot: ["botId": "b-1", "sessionId": "home"]), by: $0) },
+            { self.hear(try self.hand(), by: $0) },
+            { try self.helpers($0, "side") },
+            { try self.helpers($0, "home") },
+        ]
+        func expected(_ on: Set<Int>) -> Set<BotSubject> {
+            var out: Set<BotSubject> = []
+            if on.contains(0) { out.formUnion(["home", "side", "third"].map { .chat(chat($0)) } + [.row(own, group: "")]) }
+            if on.contains(1) { out.insert(.row(mine, group: "")) }
+            if on.contains(2) { out.insert(.chat(chat("side"))) }
+            if on.contains(3) { out.insert(.chat(chat("home"))) }
+            return out
+        }
+        func orders(_ left: [Int]) -> [[Int]] { left.isEmpty ? [[]] : left.flatMap { first in orders(left.filter { $0 != first }).map { [first] + $0 } } }
+        world.lists = [chat("home"), chat("side"), chat("third")]
+        let all = orders([0, 1, 2, 3])
+        for (n, up) in all.enumerated() {
+            for down in [all[n], all[(n * 7 + 5) % all.count]] {
+                let blocks = store()
+                try helpers(blocks, "home", "side", "third")
+                var on: Set<Int> = []
+                for i in up { try shut[i](blocks); on.insert(i); #expect(blocks.subjects == expected(on), "\(up) up to \(i)") }
+                for i in down { try lift[i](blocks); on.remove(i); #expect(blocks.subjects == expected(on), "\(up), then \(down) to \(i)") }
+                #expect(blocks.bots.isEmpty)
+            }
+        }
+    }
+
+    /// Two hubs, or the bot's twin on another computer of the same hub, have every id in common: what one says is its own, for each of
+    /// the restrictions and their ends, also while the app does not know yet which account a hub is.
+    @Test(arguments: [true, false]) func theSameIdsElsewhereAreAnothersBot(accountsKnown: Bool) async throws {
+        if !accountsKnown { world.accounts = [:] }
+        let blocks = store(), own = "bot_orca-example:one", mine = "bot_mine:endpoint"
+        func say(_ on: Bool, _ group: String) throws {
+            hear(try row(bot: ["botId": "b-1"].merging(on ? ["blocked": true] : ["sessionId": "home"]) { _, new in new }), try hand(on ? ["blocked": true, "botId": "b-1"] : nil), by: blocks, group: group)
+            var card = try card("ix", chat: "side", blocked: on)
+            card.group = group
+            blocks.hear(card)
+            if on { blocks.refuse(.chat(chat("home", group: group))) } else {
+                blocks.hear(sessions: try ["home", "side"].map { try session($0, bot: ["id": "b-1", "name": "Helper"], group: group) }, group: group)
+            }
+        }
+        func shut(_ group: String) -> [Bool] {
+            ["home", "side"].map { blocks.shuts(chat: chat($0, group: group)) } + [own, mine].map { blocks.shuts(row: $0, group: group) }
+        }
+        var twin = try session("home", bot: ["id": "b-1", "name": "Helper"])
+        twin.key = chat("home", on: "m2")
+        blocks.hear(sessions: [twin], group: "")
+        for (first, second) in [("", "work"), ("work", "")] {
+            try say(true, first)
+            #expect(shut(first) == [true, true, true, true] && shut(second) == [false, false, false, false])
+            try say(true, second)
+            try say(false, first)
+            #expect(shut(first) == [false, false, false, false] && shut(second) == [true, true, true, true])
+            #expect(!blocks.shuts(chat: chat("home", on: "m2")) && !blocks.shuts(chat: chat("home", on: "m2", group: "work")))
+            try say(false, second)
+            #expect(blocks.subjects.isEmpty)
+        }
+        let slow = blocks.ask()
+        hear(try hand(), by: blocks)
+        hear(try hand(["blocked": true]), by: blocks, group: "work", asked: slow) // older than a word of the other hub's row, and still this one's last
+        #expect(blocks.subjects == [.row(mine, group: "work")])
+    }
+
+    /// Whether the bot is blocked too, its own row says: it is read once for a chat that is shut, and not for what is said again.
+    @Test(arguments: ["card", "refusal"]) func theBotsOwnRowIsReadOnceForAChat(shutBy way: String) async throws {
+        for blocked in [true, false] {
+            let blocks = store()
+            try helpers(blocks, "home", "side")
+            var reads = 0
+            blocks.read = { _ in
+                reads += 1
+                if let row = try? self.row(bot: ["botId": "b-1"].merging(blocked ? ["blocked": true] : ["sessionId": "home"]) { _, new in new }) { self.hear(row, by: blocks) }
+                return true
+            }
+            func say() throws { if way == "card" { blocks.hear(try card("ix", chat: "side", blocked: true)) } else { blocks.refuse(.chat(chat("side"))) } }
+            for _ in 0 ..< 3 { try say() }
+            #expect(!blocks.shuts(chat: chat("home")))
+            await settle()
+            try say()
+            await settle()
+            #expect(reads == 1)
+            #expect(blocks.shuts(chat: chat("home")) == blocked && blocks.shuts(chat: chat("side")))
+        }
     }
 
     /// A subscription that is open just falls silent when the bot is blocked: its page learns it from the bot's row, which it
@@ -147,7 +288,7 @@ import PersonaWire
         #expect(blocks.bot(of: chat("home"), nil) == (try bot()))
         #expect(blocks.bot(of: chat("ordinary"), nil) == nil)
         var reads = 0
-        blocks.readRow = { _, _ in reads += 1 }
+        blocks.readRow = { _, _ in reads += 1; return true }
         blocks.rowsChanged(["bot_orca-example:one"], group: "")
         blocks.rowsChanged(["bot_orca-example:one"], group: "work", open: [chat("home")])
         for _ in 0 ..< 20 { await Task.yield() }
@@ -198,7 +339,8 @@ import PersonaWire
                 guard let answer else { throw APIError(status: 404, message: "x") }
                 return try JSONSerialization.data(withJSONObject: ["session": answer])
             }
-            _ = try? await api.personalAgentRow(row)
+            do { _ = try await api.personalAgentRow(row) } catch { return (error as? APIError)?.status != 404 }
+            return true
         }
     }
 
@@ -274,7 +416,7 @@ import PersonaWire
             ("neither id nor block", { _, hub in hub.rows[row] = self.handRow(row, [:]); return [row] }),
             ("an old answer", { blocks, hub in // blocked again while it was on its way
                 hub.rows[row] = self.handRow()
-                hub.meanwhile = { if let card = try? self.card("ix", chat: "home", blocked: true) { blocks.hear(card) } }
+                hub.meanwhile = { if let again = try? self.hand(["blocked": true, "botId": "b-1"]) { self.hear(again, by: blocks) } }
                 return [row]
             }),
         ]
@@ -306,118 +448,78 @@ import PersonaWire
         #expect(hub.asked == ["bot_mine:endpoint"])
     }
 
-    // MARK: A chat that is blocked alone
+    // MARK: Two rows of one bot
 
     private func hand(_ bot: [String: Any]? = nil) throws -> PersonalAgentSession {
-        try JSONDecoder().decode(PersonalAgentSession.self, from: JSONSerialization.data(withJSONObject: handRow("bot_mine:endpoint", bot)))
+        try JSON.decoder.decode(PersonalAgentSession.self, from: JSONSerialization.data(withJSONObject: handRow("bot_mine:endpoint", bot)))
     }
 
-    private func isShut(_ blocks: BotBlocks) -> [Bool] { ["home", "side"].map { blocks.shuts(chat: chat($0)) } }
-
-    /// A side chat may work in another folder than its bot, and its row says that this one is blocked by the bot's id. The bot's own
-    /// row says then that the bot is not. One answer has both, in any order; the side chat stays shut, though the app's list has it.
-    @Test(arguments: [true, false]) func aSideChatBlockedAloneStaysShutAndItsBotOpens(ownFirst: Bool) async throws {
-        let blocks = store(), helper = try bot(), mine = "bot_mine:endpoint", first = store()
-        var far = try session("side", bot: ["id": "b-1", "name": "Helper"])
-        far.key = chat("side", on: "m2") // the same ids on another computer
-        for blocks in [first, blocks] {
-            blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper", "home": true]), try session("side", bot: ["id": "b-1", "name": "Helper"]), far], group: "")
+    /// A row found on the computer and one registered by hand can both name the bot. Each has to take its word back; when only the
+    /// other says that the bot is open, the one that does not is read by its id.
+    @Test func aBotTwoRowsBlockStaysShutUntilEachTakesItBack() async throws {
+        let mine = "bot_mine:endpoint", helper = try bot(), own = try row(bot: ["botId": "b-1", "sessionId": "home"])
+        func blocked() throws -> (BotBlocks, Rows) {
+            let blocks = store(), hub = Rows()
+            follow(blocks, hub)
+            try helpers(blocks, "home")
+            hub.rows[mine] = handRow(mine, ["blocked": true, "botId": "b-1"])
+            hear(try row(bot: ["botId": "b-1", "blocked": true]), try hand(["blocked": true, "botId": "b-1"]), by: blocks)
+            return (blocks, hub)
         }
-        world.lists = [chat("home"), chat("side"), chat("side", on: "m2")]
-        let own = try row(bot: ["botId": "b-1", "sessionId": "home"]), side = try hand(["blocked": true, "botId": "b-1"])
-        hear(side, by: blocks)
-        #expect(isShut(blocks) == [true, true]) // nothing says yet that it is one chat
-        #expect(!blocks.shuts(chat: chat("side", on: "m2")))
-
-        for blocks in [first, blocks] { if ownFirst { hear(own, side, by: blocks) } else { hear(side, own, by: blocks) } }
-        func alone(_ blocks: BotBlocks, _ what: String) {
-            #expect(isShut(blocks) == [false, true] && blocks.bots.isEmpty, "\(what)")
-            #expect(blocks.shuts(row: mine, group: "") && !blocks.shuts(row: "bot_orca-example:one", group: ""), "\(what)")
+        world.lists = [chat("home")]
+        for ownFirst in [true, false] { // in one answer, in any order: nothing is left to ask
+            let (blocks, hub) = try blocked(), side = try hand(["blocked": true, "botId": "b-1"])
+            if ownFirst { hear(own, side, by: blocks) } else { hear(side, own, by: blocks) }
+            await settle()
+            #expect(blocks.bots == [helper] && hub.asked.isEmpty)
         }
-        alone(first, "the first answer of all")
-        alone(blocks, "one answer")
-        await CacheWrites.drain()
-        let again = store()
-        again.restore()
-        alone(again, "the app started again")
-        hear(side, by: blocks) // said again, it is the same word
-        alone(blocks, "again")
-        hear(own, by: blocks)
-        alone(blocks, "its bot's row again")
-
-        hear(try row(bot: ["botId": "b-1", "blocked": true]), by: blocks) // now the bot itself
-        #expect(isShut(blocks) == [true, true] && blocks.bots == [helper])
-        hear(try hand(), by: blocks) // the side chat's folder is not blocked any more, its bot's is
-        #expect(isShut(blocks) == [true, true] && blocks.bots == [helper])
-        hear(side, by: blocks)
-        hear(own, by: blocks)
-        alone(blocks, "the bot open again")
-        blocks.hear(try card("ix", chat: "side", blocked: true)) // its card waits, and the bot's row does not say in which chat
-        hear(try row(bot: ["botId": "b-1", "sessionId": "home", "needsYou": 1, "waiting": [["id": "ix", "terminalOnly": true]]]), by: blocks)
-        alone(blocks, "a card waits in it")
+        let (blocks, _) = try blocked()
         hear(try hand(), by: blocks)
-        #expect(isShut(blocks) == [false, true] && !blocks.shuts(row: mine, group: ""))
-        if ownFirst { // the bot's row names the chat again, or the hub's list has it
-            hear(try row(bot: ["botId": "b-1", "sessionId": "home", "needsYou": 1, "waiting": [["id": "ix", "sessionId": "side"]]]), by: blocks)
-            #expect(blocks.subjects.isEmpty)
-            blocks.hear(try card("ix", chat: "side", blocked: true)) // blocked once more: news again
-            #expect(isShut(blocks) == [true, true])
-            hear(own, by: blocks)
-        }
-        blocks.hear(sessions: [try session("side", bot: ["id": "b-1", "name": "Helper"])], group: "")
+        #expect(blocks.bots == [helper] && !blocks.shuts(row: mine, group: ""))
+        hear(own, by: blocks)
         #expect(blocks.subjects.isEmpty)
+
+        // What the row by hand says then, whether the bot is open, and whether that row is.
+        let answers: [(String, [String: Any]?, bot: Bool, row: Bool)] = [
+            ("still", handRow(mine, ["blocked": true, "botId": "b-1"]), false, false), ("no more", handRow(mine), true, true),
+            ("only its own chat", handRow(mine, ["blocked": true]), true, false), ("gone", nil, true, true),
+        ]
+        for (name, answer, bot, row) in answers {
+            let (blocks, hub) = try blocked()
+            hub.rows[mine] = answer
+            hear(own, by: blocks)
+            #expect(blocks.bots == [helper], "\(name)")
+            await settle()
+            #expect(hub.asked == [mine], "\(name)")
+            #expect(blocks.bots.isEmpty == bot && blocks.shuts(row: mine, group: "") != row, "\(name)")
+            #expect(blocks.shuts(chat: chat("home")) != bot, "\(name)")
+        }
     }
 
-    /// Whichever comes first, the bot's own row is read to tell whether it is the bot or one chat, once, and what the hub goes on
-    /// saying of that chat, as in the cards read after, changes nothing more.
-    @Test(arguments: ["row", "session", "card"]) func theBotsRowTellsWhetherOneChatIsBlocked(first: String) async throws {
-        let blocks = store()
-        blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"]), try session("side", bot: ["id": "b-1", "name": "Helper"])], group: "")
-        world.lists = [chat("home"), chat("side")]
-        let own = try row(bot: ["botId": "b-1", "sessionId": "home"]), cards = [try card("ix", chat: "side", blocked: true)]
-        var reads = 0, changes = 0
-        blocks.read = { _ in
+    /// A hub that has just started says `blocked` before it knows of whom, and a row can go with its entry: neither ends the block,
+    /// unless the bot's own row has said since that it is over.
+    @Test(arguments: [true, false]) func aRowThatNoLongerNamesTheBotLeavesItToTheBotsOwn(gone: Bool) async throws {
+        let blocks = store(), hub = Rows(), mine = "bot_mine:endpoint", helper = try bot()
+        follow(blocks, hub)
+        try helpers(blocks, "home")
+        world.lists = [chat("home")]
+        var reads = 0
+        blocks.read = { _ in // the Bots page has the row too, and says no more of it
             reads += 1
-            self.hear(own, by: blocks)
+            if !gone, let same = try? self.hand(["blocked": true]) { self.hear(same, by: blocks) }
             return true
         }
-        blocks.changed = { change in
-            changes += 1
-            if change.lifted, changes < 20 { for card in cards { blocks.hear(card, askedAt: .now) } } // as the app reads its cards again
-        }
-        func say() throws {
-            switch first {
-            case "row": hear(try hand(["blocked": true, "botId": "b-1"]), by: blocks)
-            case "session": blocks.hear(sessions: [try session("side", bot: ["id": "b-1", "name": "Helper", "blocked": true])], group: "")
-            default: blocks.hear(cards[0])
-            }
-        }
-        try say()
-        #expect(isShut(blocks) == [true, true])
+        let before = blocks.ask()
+        hear(try hand(["blocked": true, "botId": "b-1"]), by: blocks)
+        hear(try row(bot: ["botId": "b-1", "sessionId": "home"]), by: blocks, asked: before) // older than the block
         await settle()
-        #expect(isShut(blocks) == [false, true] && blocks.bots.isEmpty)
-        #expect(!blocks.shuts(try card("ix2", chat: "home", blocked: false)))
-        let settled = [reads, changes]
-        #expect(reads <= 2)
-        for _ in 0 ..< 3 { try say() }
-        blocks.hear(cards[0], askedAt: .now)
-        await settle()
-        #expect([reads, changes] == settled && isShut(blocks) == [false, true])
-    }
-
-    /// Two rows say that the bot is blocked: one of them open again does not open it.
-    @Test func aBotTwoRowsBlockStaysShutUntilBothSayOtherwise() async throws {
-        let blocks = store(), helper = try bot()
-        blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"])], group: "")
-        world.lists = [chat("home")]
-        hear(try row(bot: ["botId": "b-1", "blocked": true]), try hand(["blocked": true, "botId": "b-1"]), by: blocks)
-        hear(try hand(), by: blocks)
-        #expect(blocks.shuts(chat: chat("home")) && blocks.bots == [helper])
-        hear(try row("hand:other", bot: ["blocked": true]), by: blocks) // a row that says no id is of no bot known
-        #expect(blocks.bots == [helper])
-        hear(try row(bot: ["botId": "b-1"]), by: blocks)
-        #expect(!blocks.shuts(chat: chat("home")) && blocks.bots.isEmpty)
-        #expect(blocks.shuts(row: "hand:other", group: ""))
+        hub.rows[mine] = gone ? nil : handRow(mine, ["blocked": true])
+        for _ in 0 ..< 3 { blocks.rowsChanged([mine], group: ""); await settle() }
+        #expect(blocks.bots == [helper] && blocks.shuts(chat: chat("home")))
+        #expect(reads <= 3) // it asks for the bot's own row, and not over and over
+        hear(try row(bot: ["botId": "b-1", "sessionId": "home"]), by: blocks)
+        #expect(blocks.bots.isEmpty && !blocks.shuts(chat: chat("home")))
+        #expect(blocks.shuts(row: mine, group: "") != gone)
     }
 
     // MARK: Opening again
@@ -426,6 +528,7 @@ import PersonaWire
         let blocks = store()
         blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper", "home": true]), try session("side", bot: ["id": "b-1", "name": "Helper"]),
                                try session("listed", bot: ["id": "b-1", "name": "Helper"])], group: "")
+        let before = blocks.ask()
         hear(try row(bot: ["botId": "b-1", "blocked": true]), by: blocks)
         world.lists = [chat("listed")]
         hear(try row(bot: ["botId": "b-1"]), by: blocks) // open, and its Home Chat not known yet
@@ -437,24 +540,37 @@ import PersonaWire
         hear(try row(bot: ["botId": "b-1", "sessionId": "home"]), by: blocks)
         #expect(!blocks.shuts(chat: chat("home")))
         #expect(blocks.shuts(chat: chat("side")))
+        blocks.hear(sessions: [try session("side", bot: ["id": "b-1", "name": "Helper"])], group: "", asked: before)
+        #expect(blocks.shuts(chat: chat("side"))) // a list from before the block
         blocks.hear(sessions: [try session("side", bot: ["id": "b-1", "name": "Helper"])], group: "")
         #expect(blocks.subjects.isEmpty)
     }
 
     @Test func anAnswerAskedForBeforeANewerWordIsOld() async throws {
-        let blocks = store()
-        blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"])], group: "")
+        let blocks = store(), helper = try bot()
+        try helpers(blocks, "home")
         let before = blocks.ask()
-        blocks.hear(try card("ix", chat: "home", blocked: true))
+        hear(try row(bot: ["botId": "b-1", "blocked": true]), by: blocks)
         hear(try row(bot: ["botId": "b-1", "sessionId": "home"]), by: blocks, asked: before) // it left before the block
-        #expect(blocks.shuts(chat: chat("home")))
+        blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"])], group: "", asked: before)
+        #expect(blocks.shuts(chat: chat("home")) && blocks.bots == [helper])
 
-        let slow = blocks.ask()
+        let slow = blocks.ask(), asked = Date.now
         hear(try row(bot: ["botId": "b-1", "sessionId": "home"]), by: blocks)
         #expect(!blocks.shuts(chat: chat("home")))
         hear(try row(bot: ["botId": "b-1", "blocked": true]), by: blocks, asked: slow) // and this one before it was lifted
-        blocks.hear(try card("ix", chat: "home", blocked: true), askedAt: Date(timeIntervalSinceNow: -60))
-        #expect(!blocks.shuts(chat: chat("home")))
+        blocks.hear(try card("ix", chat: "home", blocked: true), askedAt: asked)
+        #expect(blocks.subjects.isEmpty)
+
+        // Lifted, and the chat waits for its list: a list of cards from the time of the block does not shut it for its own.
+        hear(try row(bot: ["botId": "b-1", "blocked": true]), by: blocks)
+        let during = Date.now
+        hear(try row(bot: ["botId": "b-1"]), by: blocks)
+        let list = blocks.ask()
+        blocks.hear(try card("ix", chat: "home", blocked: true), askedAt: during)
+        #expect(blocks.shuts(chat: chat("home")))
+        blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"])], group: "", asked: list)
+        #expect(blocks.subjects.isEmpty)
     }
 
     @Test func aRefusalShutsItsChatUntilTheNextList() async throws {
@@ -472,6 +588,17 @@ import PersonaWire
         #expect(!blocks.shuts(chat: chat("home")))
         #expect(!blocks.refusedLately(chat("home")))
 
+        let between = blocks.ask() // refused once more after this list was asked for
+        blocks.refuse(.chat(chat("home")))
+        let list = blocks.ask()
+        blocks.refuse(.chat(chat("home")))
+        for asked in [between, list] {
+            blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"])], group: "", asked: asked)
+            #expect(blocks.shuts(chat: chat("home")))
+        }
+        try helpers(blocks, "home")
+        #expect(!blocks.shuts(chat: chat("home")))
+
         blocks.card = { uid in uid == "ix" ? try? card("ix", chat: "side", blocked: false) : nil }
         blocks.refuse(.card("ix"))
         #expect(blocks.shuts(chat: chat("side")))
@@ -479,6 +606,24 @@ import PersonaWire
         blocks.refuse(.chat(chat("other")))
         blocks.hear(sessions: [try session("other", bot: nil)], group: "")
         #expect(!blocks.shuts(chat: chat("other")))
+    }
+
+    /// The refusal of a row's request is about that row: it is read then, and says itself whether its bot is blocked.
+    @Test func aRefusedRowIsShutForItselfAndRead() async throws {
+        let own = "bot_orca-example:one"
+        for blocked in [true, false] {
+            let blocks = store(), hub = Rows()
+            follow(blocks, hub)
+            try helpers(blocks, "home")
+            hear(try row(bot: ["botId": "b-1", "sessionId": "home"]), by: blocks)
+            hub.rows[own] = ["id": own, "source": "bot_orca-example", "provider": "bot", "sessionKey": "one", "title": "Helper", "canSend": !blocked, "unreadCount": 0, "rankTimeMs": 1,
+                             "bot": ["machineId": "m1", "status": "idle", "botId": "b-1"].merging(blocked ? ["blocked": true] : ["sessionId": "home"]) { _, new in new }]
+            blocks.refuse(.row(own, group: ""))
+            #expect(blocks.subjects == [.row(own, group: "")] && blocks.bots.isEmpty)
+            await settle()
+            #expect(hub.asked == [own])
+            #expect(blocks.shuts(row: own, group: "") == blocked && blocks.shuts(chat: chat("home")) == blocked)
+        }
     }
 
     @Test func aChatThatIsStillListedIsAskedAboutAndNotOpened() async throws {
@@ -502,7 +647,7 @@ import PersonaWire
         await settle()
         #expect(reads == 2) // and one more for all that came during it
         var rows: [String] = []
-        blocks.readRow = { row, _ in rows.append(row.rawValue) }
+        blocks.readRow = { row, _ in rows.append(row.rawValue); return true }
         blocks.rowsChanged(["bot_orca-example:one"], group: "work") // another hub's row of the same id
         await settle()
         #expect(rows.isEmpty)
@@ -512,28 +657,24 @@ import PersonaWire
         #expect(blocks.shuts(chat: chat("new"))) // no read said otherwise
     }
 
-    /// No row ever named the bot, whose card said that it is blocked, and the Bots page has none of it: a list that has its chat
-    /// again says that the block is over.
-    @Test func aBotNoRowNamedOpensByTheHubsList() async throws {
-        let blocks = store()
-        var whole = false
-        blocks.read = { _ in whole }
-        func listed() async throws {
-            world.lists = [chat("home")]
-            blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"])], group: "")
-            await settle()
-        }
-        blocks.hear(try card("ix", chat: "home", blocked: true))
-        try await listed()
-        #expect(blocks.shuts(chat: chat("home"))) // the read failed, which says nothing
-        whole = true
+    /// The row that said it is gone with its entry, and the Bots page has none of the bot: a list that has its chat again is all
+    /// that can say that the block is over.
+    @Test func aBotWhoseRowIsGoneOpensByTheHubsList() async throws {
+        let blocks = store(), hub = Rows(), helper = try bot()
+        follow(blocks, hub)
+        blocks.read = { _ in true }
+        try helpers(blocks, "home")
+        let before = blocks.ask()
+        hear(try hand(["blocked": true, "botId": "b-1"]), by: blocks)
         blocks.rowsChanged([], group: "")
         await settle()
-        #expect(!blocks.shuts(chat: chat("home")))
-        blocks.hear(try card("ix", chat: "home", blocked: true))
-        blocks.rowsChanged([], group: "") // no row and no list: nothing says it is over
+        blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"])], group: "", asked: before)
         await settle()
-        #expect(blocks.shuts(chat: chat("home")))
+        #expect(blocks.bots == [helper] && blocks.shuts(chat: chat("home"))) // no list since has it
+        world.lists = [chat("home")]
+        try helpers(blocks, "home")
+        await settle()
+        #expect(blocks.subjects.isEmpty)
     }
 
     /// A closed chat is in no list of sessions. The bot's own list, which a blocked bot has none of, names it.
@@ -783,6 +924,23 @@ import PersonaWire
             held.delegating = nil
             #expect(held.withheld().delegating == nil)
         }
+    }
+
+    /// The card and its chat end each by its own: the card as the hub tells it whole, while its chat still waits for a list.
+    @Test func aCardIsWholeAgainBeforeItsChatIs() async throws {
+        let app = AppModel(stateFolder: folder), key = chat("side")
+        let open = try card("ix", chat: "side", blocked: false), old = Date.now
+        app.receiveLiveInteraction(open)
+        app.botBlocks.refuse(.chat(key))
+        app.replaceInteractions("", [open], askedAt: old) // asked for before the refusal
+        #expect(app.withholdingBlocked(open, toldAt: old).isWithheld)
+        app.replaceInteractions("", [open], askedAt: .now)
+        #expect(app.pendingInteractions == [open] && app.botBlocks.shuts(chat: key))
+        var again: [BotBlocks.Change] = []
+        app.botBlocks.changed = { again.append($0) }
+        app.botBlocks.refuse(.chat(key)) // once more: what was told in between is old, and the app is told so
+        #expect(again.map(\.shut) == [[.chat(key)]])
+        #expect(app.withholdingBlocked(open, toldAt: old).isWithheld && !app.withholdingBlocked(open, toldAt: .now).isWithheld)
     }
 
     @Test func aCardGoesQuietInPlaceAndComesBackWholeFromTheHub() async throws {

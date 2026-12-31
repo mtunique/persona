@@ -16,7 +16,10 @@ extension AppModel {
             guard let api = self?.api(bot.group) else { return false }
             return await BotDirectory.shared.read(bot, api: api) // each page tells `botBlocks` (`personalAgentListPage`)
         }
-        botBlocks.readRow = { [weak self] row, group in _ = try? await self?.api(group)?.personalAgentRow(row) }
+        botBlocks.readRow = { [weak self] row, group in
+            do { _ = try await self?.api(group)?.personalAgentRow(row) } catch { return (error as? APIError)?.status != 404 }
+            return true
+        }
     }
 
     private func botBlocksChanged(_ change: BotBlocks.Change) {
@@ -39,7 +42,7 @@ extension AppModel {
         let open = sessionsByMachineNow.filter { $0.value.contains { !$0.isWithheld && botBlocks.shuts(chat: $0.key) } }
         if !open.isEmpty { applySessions(open, complete: false) } // which withholds what is shut
         var cards = interactionStore.interactions
-        for (uid, card) in cards where !card.isWithheld && botBlocks.shuts(card) { cards[uid] = card.withheld() }
+        for (uid, card) in cards { cards[uid] = withholdingBlocked(card, toldAt: interactionStore.interactionSourceObservedAt[uid] ?? .distantPast) }
         guard cards != interactionStore.interactions else { return }
         interactionStore.interactions = cards
         summariesChanged()
@@ -80,8 +83,17 @@ extension AppModel {
         }
     }
 
-    func withholdingBlocked(_ card: Interaction) -> Interaction {
-        !card.isWithheld && botBlocks.shuts(card) ? card.withheld() : card
+    /// `toldAt`: when the hub told the card like this; the distant past for one from the last run.
+    func withholdingBlocked(_ card: Interaction, toldAt: Date) -> Interaction {
+        !card.isWithheld && botBlocks.shuts(card, toldAt: toldAt) ? card.withheld() : card
+    }
+
+    /// One page of a hub's sessions. A chat that was shut for its own opens by the answer that has it, and by no row the app had.
+    func sessionPage(_ query: SessionListQuery, cursor: String?, since: String?, of api: APIClient) async throws -> SessionListPage<Session> {
+        let asked = botBlocks.ask(page: cursor)
+        let page = try await api.sessionListPage(query, cursor: cursor, since: since)
+        botBlocks.hear(page: page.sessions, next: page.nextCursor, group: api.group, asked: asked)
+        return page
     }
 
     /// Stops what waits here for a blocked bot's chat. It stays, for the user to send, copy or delete (`stopForBlockedBot`).
