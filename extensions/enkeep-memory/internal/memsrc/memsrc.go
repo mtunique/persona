@@ -2468,6 +2468,10 @@ func subjectsWithCtx(st *store.State, e *entry.Entry, allowRecallEnrichment bool
 }
 
 func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment bool, renderCtx *pageRenderCtx, includeProjectScopes bool, allowInferredProjectScope bool) []string {
+	if e != nil && settle.SuppressLegacyProjectBinding(string(e.Facet), string(e.EffectiveMemoryClass()), e.OriginVersion, false) {
+		includeProjectScopes = false
+		allowInferredProjectScope = false
+	}
 	var regular []string
 	var projectScopeTags []string
 	var entityNames []string
@@ -5924,7 +5928,11 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 				}
 			}
 		}
-		blockProjectScopes := isGlobal || isGenericProj || (isRuntimeOrObjectScope && universalReading)
+		blockProjectScopes := isGlobal || isGenericProj || (isRuntimeOrObjectScope && universalReading) ||
+			settle.SuppressLegacyProjectBinding("", "", "", true)
+		if blockProjectScopes {
+			projectScopeTags = nil
+		}
 		var enriched []string
 		enrichInput := rawText
 		if r.Exception != "" {

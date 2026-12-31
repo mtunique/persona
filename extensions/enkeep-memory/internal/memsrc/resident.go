@@ -4148,8 +4148,13 @@ func core15DedupCarriers(cs []Candidate) []Candidate {
 	refSeen := map[string]bool{}
 	out := make([]Candidate, 0, len(cs))
 	for _, c := range cs {
+		placeKey := core15PlaceSignature(c)
 		bodyKey := core15DedupBodyKey(c.Text)
 		refKey := strings.ToLower(strings.TrimSpace(c.LedgerRef))
+		if placeKey != "" {
+			bodyKey += "\x1f" + placeKey
+			refKey += "\x1f" + placeKey
+		}
 		if bodyKey != "" && bodySeen[bodyKey] {
 			continue
 		}
@@ -4165,6 +4170,14 @@ func core15DedupCarriers(cs []Candidate) []Candidate {
 		out = append(out, c)
 	}
 	return out
+}
+
+func core15PlaceSignature(c Candidate) string {
+	if c.ApplicabilityReading == nil {
+		return ""
+	}
+	w := settle.FoldForWire(*c.ApplicabilityReading, c.ApplicabilityCorrections, "", false)
+	return settle.WirePlaceSignature(w)
 }
 
 // core15DedupBodyKey normalizes a rendered rule line for duplicate detection:

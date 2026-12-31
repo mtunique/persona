@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 )
 
 // Standing applicability library. It turns one learned entry's persisted
@@ -131,6 +132,12 @@ type ApplicabilityInput struct {
 
 	// Scopes mirrors entry.Entry.Scopes (Kind is one of entry.Scope*).
 	Scopes []entry.Scope `json:"scopes,omitempty"`
+	// Scope provenance is adapter-only and never changes the serialized input.
+	// It limits the legacy-project-binding review to approved requirement kinds.
+	ScopeFacet         string `json:"-"`
+	ScopeMemoryClass   string `json:"-"`
+	ScopeOriginVersion string `json:"-"`
+	ScopeLedger        bool   `json:"-"`
 	// LegacyDefaultGlobal reports that a Scope{Kind:entry.ScopeGlobal} was
 	// written by the old "no scope written -> global" default fill
 	// (curate.scopesOf before the applicability redesign). Such a global is
@@ -447,6 +454,38 @@ func ActorFromSessionClass(source string, c entry.SessionClass) (ActorRole, bool
 // entry projection. It is a pure calculation: no I/O, no model, no
 // clock. The result is deterministic for a given input; output order never
 // depends on evidence row order.
+// SuppressLegacyProjectBinding reports whether an old model/metadata-written
+// project scope is provenance rather than a verified requirement limit. Only
+// ledger rules, interaction entries and universal contracts enter this review;
+// unclassified and all other kinds keep their existing bindings. Daily/21+
+// extraction retains the newer explicit-scope semantics.
+func SuppressLegacyProjectBinding(facet, memoryClass, originVersion string, ledger bool) bool {
+	allowed := ledger || entry.Facet(facet) == entry.Interaction ||
+		entry.MemoryClass(memoryClass) == entry.ClassUniversalContract
+	if !allowed || schema.OriginVersionDailyAtLeast(originVersion, 21) {
+		return false
+	}
+	return true
+}
+
+func suppressInputProjectBinding(in ApplicabilityInput) bool {
+	return SuppressLegacyProjectBinding(in.ScopeFacet, in.ScopeMemoryClass, in.ScopeOriginVersion, in.ScopeLedger)
+}
+
+func bindEntryScopeProvenance(in *ApplicabilityInput, e *entry.Entry) {
+	if e == nil {
+		return
+	}
+	in.ScopeFacet = string(e.Facet)
+	in.ScopeMemoryClass = string(e.EffectiveMemoryClass())
+	in.ScopeOriginVersion = e.OriginVersion
+}
+
+func bindClaimsScopeProvenance(in *ApplicabilityInput, e *entry.Entry, carrierID string) {
+	bindEntryScopeProvenance(in, e)
+	in.ScopeLedger = strings.HasPrefix(carrierID, "lr-") || strings.HasPrefix(carrierID, "lg-")
+}
+
 func ComputeApplicability(in ApplicabilityInput) Applicability {
 	mainNames, ok := in.MainSpaceNameSet.Lookup(in.MainSpaceNames)
 	if !ok || len(mainNames) == 0 {
@@ -745,7 +784,10 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 				continue
 			}
 			node := Place{System: scopeSystem, Project: name}
-			if in.PersonFact {
+			if suppressInputProjectBinding(in) {
+				used = append(used, node)
+				basis = append(basis, "legacy_project_scope_as_citation")
+			} else if in.PersonFact {
 				// A self fact follows the person; the imported workspace is
 				// citation only.
 				used = append(used, node)
@@ -791,6 +833,10 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 	case entry.ReachProject:
 		// "Within one project": bind to the distinct project coordinates on
 		// the evidence rows; rows without a workspace resolve no node.
+		if suppressInputProjectBinding(in) {
+			basis = append(basis, "legacy_reach_project_as_citation")
+			break
+		}
 		basis = append(basis, "reach_project")
 		if !in.PersonFact {
 			seen := map[string]bool{}
@@ -1081,6 +1127,7 @@ func ApplicabilityFromEntryWithEvidence(e *entry.Entry, evs []entry.Evidence, le
 		in.Reach = e.Leverage.Reach
 		in.Horizon = e.Leverage.Horizon
 	}
+	bindEntryScopeProvenance(&in, e)
 	return in
 }
 

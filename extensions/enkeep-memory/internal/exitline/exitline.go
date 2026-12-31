@@ -2155,6 +2155,9 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	if base.EntryEvidenceCount == nil && src != nil && src.EntryEvidenceCount != nil {
 		base.EntryEvidenceCount = src.EntryEvidenceCount
 	}
+	if base.EntryByID == nil && src != nil {
+		base.EntryByID = src.Lookup
+	}
 	if src.EffectiveMode() != ClaimsReadOn {
 		var live []*entry.Entry
 		for _, e := range entries {
@@ -2431,6 +2434,24 @@ func BodyKey(body string) string {
 	return norm.Q(StripLeadingTag(cleanText(body)))
 }
 
+func foldItemForWire(it Item, opts Options) settle.WireApplicability {
+	switch {
+	case opts.FoldForWire != nil:
+		return opts.FoldForWire(it.ID, *it.Reading, it.Corrections, opts.Now, opts.HubReincluded)
+	case opts.ReadCache != nil && it.ID != "":
+		return opts.ReadCache.FoldForWire(it.ID, *it.Reading, it.Corrections, opts.Now, opts.HubReincluded)
+	default:
+		return settle.FoldForWire(*it.Reading, it.Corrections, opts.Now, opts.HubReincluded)
+	}
+}
+
+func itemPlaceSignature(it Item, opts Options) string {
+	if it.Reading == nil {
+		return ""
+	}
+	return settle.WirePlaceSignature(foldItemForWire(it, opts))
+}
+
 // FormatLine formats a single Item through the unified formatting pipeline
 // without allocating multi-item grouping maps or bucket slices.
 func FormatLine(item Item, opts Options) LineResult {
@@ -2486,7 +2507,7 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			buckets = append(buckets, bucket{lane: lane, key: key, items: []Item{it}})
 			continue
 		}
-		groupKey := lane + "\x1f" + key
+		groupKey := lane + "\x1f" + itemPlaceSignature(it, opts) + "\x1f" + key
 		if idx, ok := byKey[groupKey]; ok {
 			buckets[idx].items = append(buckets[idx].items, it)
 		} else {
@@ -3070,15 +3091,7 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 	}
 
 	// Session-agnostic mode: fold via opts.FoldForWire, opts.ReadCache, or settle.FoldForWire.
-	var wire settle.WireApplicability
-	switch {
-	case opts.FoldForWire != nil:
-		wire = opts.FoldForWire(it.ID, r, it.Corrections, opts.Now, opts.HubReincluded)
-	case opts.ReadCache != nil && it.ID != "":
-		wire = opts.ReadCache.FoldForWire(it.ID, r, it.Corrections, opts.Now, opts.HubReincluded)
-	default:
-		wire = settle.FoldForWire(r, it.Corrections, opts.Now, opts.HubReincluded)
-	}
+	wire := foldItemForWire(it, opts)
 	ev.inexact = append([]string(nil), wire.Inexact...)
 	ev.violations = append([]string(nil), wire.Violations...)
 	ev.noSendReason = wire.NoSendReason

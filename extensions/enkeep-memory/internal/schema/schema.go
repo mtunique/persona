@@ -660,3 +660,9 @@ func DailyAtLeast(prompt string, n int) bool {
 	i, err := strconv.Atoi(v)
 	return err == nil && i >= n
 }
+
+// OriginVersionDailyAtLeast checks an originVersion such as "daily/21@rules/5".
+func OriginVersionDailyAtLeast(originVersion string, n int) bool {
+	prompt, _, _ := strings.Cut(strings.TrimSpace(originVersion), "@")
+	return DailyAtLeast(prompt, n)
+}

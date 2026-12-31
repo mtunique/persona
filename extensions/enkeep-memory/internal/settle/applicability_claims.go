@@ -89,6 +89,11 @@ type ClaimsContext struct {
 	// EntryEvidenceCount, when non-nil, returns e's complete evidence row count in O(1)
 	// without reading the evidence sidecar on disk (used for cache keying).
 	EntryEvidenceCount func(*entry.Entry) int `json:"-"`
+	// EntryByID resolves a cold member's existing classification metadata.
+	EntryByID func(string) *entry.Entry `json:"-"`
+	// ScopeEntry is the member currently being read. Nil means its classification
+	// is unavailable, so legacy project bindings stay unchanged.
+	ScopeEntry *entry.Entry `json:"-"`
 }
 
 func ctxEntryPersonFact(ctx ClaimsContext, e *entry.Entry) bool {
@@ -493,6 +498,7 @@ func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
 			Era:          p.Era,
 		})
 	}
+	bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID)
 	return in
 }
 
@@ -562,6 +568,7 @@ func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 			ctx.ID = e.ID
 		}
 		ctx.PersonFact = ctxEntryPersonFact(ctx, e)
+		ctx.ScopeEntry = e
 		r.Groups = []ClaimGroupReading{syntheticUnstatedGroup(ctx)}
 		r.NoGroupReason = NoGroupUnstated
 	}
@@ -575,6 +582,7 @@ func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx Claims
 		ev = e.Evidence
 		personFact = ctxEntryPersonFact(ctx, e)
 		ctx.PersonFact = personFact
+		ctx.ScopeEntry = e
 	}
 	useCache := ctx.MemberCache != nil &&
 		ctx.MemberCacheResident != nil &&
@@ -1139,10 +1147,17 @@ func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupR
 		return readEntryClaimsRaw(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
 	}
 	if m.ColdSummary != nil {
+		ctx.ScopeEntry = nil
+		if ctx.EntryByID != nil {
+			ctx.ScopeEntry = ctx.EntryByID(m.ColdSummary.MemberRefID())
+		}
 		return readColdClaimMember(m.ColdSummary, ctx, supersede, m.ColdSummaryResident)
 	}
 	if m.Claims == nil || m.Claims.Rejected() || m.Claims.V < 1 || m.Claims.V > entry.ClaimsVersion || !m.Claims.GroupsWellFormed() {
 		return nil
+	}
+	if ctx.EntryByID != nil {
+		ctx.ScopeEntry = ctx.EntryByID(m.ID)
 	}
 	return readClaims(m.Claims, ctx, supersede).Groups
 }
@@ -1185,6 +1200,7 @@ func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede
 			MainSpaceNameSet:    ctx.MainSpaceNameSet,
 			Corrections:         allEvents(ctx.Corrections),
 		}
+		bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID)
 		out = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
 	} else if len(cm.Groups) > 0 {
 		ensureClaimsContextSets(&ctx)
@@ -2872,6 +2888,12 @@ func placeSetKey(ps []Place) string {
 	}
 	sort.Strings(ks)
 	return strings.Join(ks, "|")
+}
+
+// WirePlaceSignature identifies the final folded place decision, including
+// positive places, exclusions and re-inclusions, for exit-time deduplication.
+func WirePlaceSignature(w WireApplicability) string {
+	return fmt.Sprintf("%+v", w.Where)
 }
 
 func roleSetKey(rs []ActorRole) string {

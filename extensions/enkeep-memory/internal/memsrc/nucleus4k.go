@@ -590,9 +590,6 @@ func nucleus4KWhereUniversal(c Candidate, asOfDay string, opts ResidentOptions) 
 	if c.ApplicabilityReading == nil {
 		return universal, universal
 	}
-	if scopeField && !c.Pending {
-		return false, false
-	}
 	readingScoped := false
 	for _, g := range c.ApplicabilityReading.Groups {
 		if g.App.Place.Value == settle.TriLimited && len(g.App.Place.LimitedTo) > 0 {
