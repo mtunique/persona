@@ -616,6 +616,7 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 		return "", fmt.Errorf("要等 hub 支持 %s", p.Needs)
 	}
 	status := "accepted"
+	resultMsg := ""
 	if auto {
 		status = "auto"
 	}
@@ -689,7 +690,7 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 		if err := c.St.EnsureColdFor(); err != nil {
 			return "", err
 		}
-		if err := c.applyHighLeverage(p, ch, run, durable); err != nil {
+		if err := c.applyHighLeverage(p, ch, run, durable, &resultMsg); err != nil {
 			return "", err
 		}
 	default:
@@ -716,6 +717,9 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 		}
 	}
 	p.Status, p.Decided = status, c.today()
+	if resultMsg != "" {
+		return resultMsg, nil
+	}
 	return "已合入", nil
 }
 
@@ -2857,7 +2861,7 @@ func (c *Curator) BatchAcceptHighLeverage(ctx context.Context, ids []string) (ap
 	return applied, errs
 }
 
-func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, durable bool) error {
+func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, durable bool, result *string) error {
 	today := c.today()
 	now := c.stamp()
 	switch p.Kind {
@@ -3003,7 +3007,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 			switch {
 			case ch.Action == "merge" && len(ch.MergeRules) > 0:
 				if err := ls.MergeRules(ch.RuleID, ch.MergeRules, ch.TargetText, "", "", nil, today,
-					ledger.MergeOptions{Actor: "user"}); err != nil {
+					ledger.MergeOptions{Actor: "user", Report: result}); err != nil {
 					return err
 				}
 				changed = true

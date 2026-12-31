@@ -1784,23 +1784,42 @@ func sameExecutorAllowlist(a, b []string) bool {
 	return true
 }
 
-func resolveMergeDrops(s *State, keep *LedgerRule, dropIDs []string, automatic, namedHard bool) []*LedgerRule {
+func resolveMergeDrops(s *State, keep *LedgerRule, dropIDs []string, automatic, namedHard bool) ([]*LedgerRule, string) {
 	seen := map[string]bool{}
 	var out []*LedgerRule
+	var merged, skipped []string
 	for _, did := range dropIDs {
 		d := s.Resolve(did)
-		if d != nil && d.ID != keep.ID && d.Status == StatusHard && !namedHard {
-			logHardPolicyEvent(d, "hard_merge_blocked", "status_hard")
-			continue
+		reason := ""
+		switch {
+		case d == nil:
+			reason = "not found"
+		case d.ID == keep.ID:
+			reason = "same as target"
+		case d.Status == StatusHard && !namedHard:
+			reason = "hard rule"
+		case d.Status == StatusRetired:
+			reason = "retired"
+		case d.UserEdited:
+			reason = "user-edited"
+		case automatic && isSupervisorOwned(d):
+			reason = "supervisor-decided"
+		case seen[d.ID]:
+			reason = "duplicate"
 		}
-		if d == nil || d.ID == keep.ID || d.Status == StatusRetired || d.UserEdited ||
-			(automatic && isSupervisorOwned(d)) || seen[d.ID] {
+		if reason != "" {
+			skipped = append(skipped, did+" ("+reason+")")
+			if reason == "hard rule" {
+				logHardPolicyEvent(d, "hard_merge_blocked", "status_hard")
+			}
 			continue
 		}
 		seen[d.ID] = true
+		merged = append(merged, d.ID)
 		out = append(out, d)
 	}
-	return out
+	report := "merged: " + strings.Join(merged, ", ") + "; not merged: " + strings.Join(skipped, "; ")
+	return out, report
 }
 
 // MergeRules folds dropIDs into keepID, preserving the union of evidence, days, scenes, violations,
@@ -1811,6 +1830,7 @@ func resolveMergeDrops(s *State, keep *LedgerRule, dropIDs []string, automatic, 
 type MergeOptions struct {
 	Actor     string
 	NamedHard bool
+	Report    *string
 }
 
 func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactText, exception string, poles []Pole, asOfDay string, opts ...MergeOptions) error {
@@ -1829,7 +1849,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 	if automatic && isSupervisorOwned(keep) {
 		return nil
 	}
-	drops := resolveMergeDrops(s, keep, dropIDs, automatic, opt.NamedHard)
+	drops, report := resolveMergeDrops(s, keep, dropIDs, automatic, opt.NamedHard)
 	for _, d := range drops {
 		if !sameExecutorAllowlist(keep.Executors, d.Executors) {
 			return fmt.Errorf("merge: rules %s and %s have different who limits; set them to the same value with who first", keep.ID, d.ID)
@@ -1910,7 +1930,13 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		mergedCount++
 	}
 	if mergedCount == 0 {
+		if opt.Actor == "user" {
+			return fmt.Errorf("ledger merge: nothing merged; %s", report)
+		}
 		return nil
+	}
+	if opt.Report != nil && len(dropIDs) > len(drops) {
+		*opt.Report = report
 	}
 	if opt.Actor == "user" {
 		keep.SupervisorDecidedAt = ""
