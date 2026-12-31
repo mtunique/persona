@@ -1793,32 +1793,42 @@ func resolveMergeDrops(s *State, keep *LedgerRule, dropIDs []string, automatic, 
 		reason := ""
 		switch {
 		case d == nil:
-			reason = "not found"
+			reason = "未找到"
 		case d.ID == keep.ID:
-			reason = "same as target"
+			reason = "与保留规矩相同"
 		case d.Status == StatusHard && !namedHard:
-			reason = "hard rule"
+			reason = "是硬规矩"
 		case d.Status == StatusRetired:
-			reason = "retired"
+			reason = "已退役"
 		case d.UserEdited:
-			reason = "user-edited"
+			reason = "是你改过的"
 		case automatic && isSupervisorOwned(d):
-			reason = "supervisor-decided"
+			reason = "主管已定过"
 		case seen[d.ID]:
-			reason = "duplicate"
+			reason = "重复来源"
 		}
 		if reason != "" {
-			skipped = append(skipped, did+" ("+reason+")")
-			if reason == "hard rule" {
+			label := ""
+			if d != nil {
+				label = "「" + clipRunes(d.Text, 20) + "」"
+			}
+			skipped = append(skipped, label+reason+"（"+did+"）")
+			if reason == "是硬规矩" {
 				logHardPolicyEvent(d, "hard_merge_blocked", "status_hard")
 			}
 			continue
 		}
 		seen[d.ID] = true
-		merged = append(merged, d.ID)
+		merged = append(merged, "「"+clipRunes(d.Text, 20)+"」（"+d.ID+"）")
 		out = append(out, d)
 	}
-	report := "merged: " + strings.Join(merged, ", ") + "; not merged: " + strings.Join(skipped, "; ")
+	report := strings.Join(skipped, "；")
+	if len(merged) > 0 {
+		report = "已合并：" + strings.Join(merged, "；")
+		if len(skipped) > 0 {
+			report += "；未合并：" + strings.Join(skipped, "；")
+		}
+	}
 	return out, report
 }
 
@@ -1930,8 +1940,8 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		mergedCount++
 	}
 	if mergedCount == 0 {
-		if opt.Actor == "user" {
-			return fmt.Errorf("ledger merge: nothing merged; %s", report)
+		if !automatic {
+			return fmt.Errorf("一条都没合并：%s", report)
 		}
 		return nil
 	}

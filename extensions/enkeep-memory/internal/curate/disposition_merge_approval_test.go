@@ -121,10 +121,10 @@ func TestUserApprovedMergeWithNoActualMergeStaysPending(t *testing.T) {
 		missing bool
 		edit    func(*ledger.LedgerRule)
 	}{
-		{name: "hard", reason: "hard rule", edit: func(r *ledger.LedgerRule) { r.Status = ledger.StatusHard }},
-		{name: "user-edited", reason: "user-edited", edit: func(r *ledger.LedgerRule) { r.UserEdited = true }},
-		{name: "retired", reason: "retired", edit: func(r *ledger.LedgerRule) { r.Status = ledger.StatusRetired }},
-		{name: "missing", reason: "not found", missing: true},
+		{name: "hard", reason: "是硬规矩", edit: func(r *ledger.LedgerRule) { r.Status = ledger.StatusHard }},
+		{name: "user-edited", reason: "是你改过的", edit: func(r *ledger.LedgerRule) { r.UserEdited = true }},
+		{name: "retired", reason: "已退役", edit: func(r *ledger.LedgerRule) { r.Status = ledger.StatusRetired }},
+		{name: "missing", reason: "未找到", missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			keep := mergeApprovalRule("lr-skip-keep")
@@ -140,8 +140,11 @@ func TestUserApprovedMergeWithNoActualMergeStaysPending(t *testing.T) {
 			c.St.S.Proposals = append(c.St.S.Proposals, p)
 
 			_, err := c.Decide(context.Background(), p.ID, "accept", "")
-			if err == nil || !strings.Contains(err.Error(), "lr-skip-drop ("+tc.reason+")") {
+			if err == nil || !strings.Contains(err.Error(), tc.reason+"（lr-skip-drop）") {
 				t.Fatalf("accept error=%v, want skip reason %q", err, tc.reason)
+			}
+			if tc.name != "missing" && !strings.Contains(err.Error(), "「"+string([]rune(drop.Text)[:19])+"…」") {
+				t.Fatalf("error %q lacks rule text prefix", err)
 			}
 			gotProposal := c.St.S.Proposal(p.ID)
 			if gotProposal.Status != "pending" || gotProposal.Decided != "" || gotProposal.ApplyLog != "" {
@@ -177,9 +180,10 @@ func TestUserApprovedPartialMergeReportsBothSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"merged: " + merged.ID,
-		hard.ID + " (hard rule)",
-		edited.ID + " (user-edited)",
+		"已合并：「" + string([]rune(merged.Text)[:19]) + "…",
+		merged.ID,
+		"是硬规矩（" + hard.ID + "）",
+		"是你改过的（" + edited.ID + "）",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("result %q does not contain %q", msg, want)

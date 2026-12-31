@@ -182,6 +182,22 @@ func TestDispositionMergeRejectsUnnamedThirdRuleAndSkippedDrop(t *testing.T) {
 	}
 }
 
+func TestDispositionMergeAllSkippedReturnsDetailedReason(t *testing.T) {
+	keep := dispRule("rule-keep", ledger.StatusActive)
+	edited := dispRule("rule-edited", ledger.StatusActive)
+	edited.UserEdited = true
+	a, _ := newDispositionApp(t, nil, keep, edited)
+	_, err := callDecide(a, dispositionDecision{Action: "merge", KeepID: keep.ID, DropIDs: []string{edited.ID},
+		ExpectedRevisions: map[string]uint64{keep.ID: keep.Revision, edited.ID: edited.Revision}})
+	if err == nil || !strings.Contains(err.Error(), "是你改过的（rule-edited）") ||
+		!strings.Contains(err.Error(), "「Synthetic rule rule…」") {
+		t.Fatalf("supervisor no-op merge error = %v", err)
+	}
+	if got := a.ledgerSnapshot().Rules[edited.ID]; got.Status != ledger.StatusActive || got.MergedInto != "" {
+		t.Fatalf("user-edited rule changed: %+v", got)
+	}
+}
+
 func TestDispositionCatalogHardAndUserEditedProtection(t *testing.T) {
 	hard := dispRule("rule-hard", ledger.StatusHard)
 	edited := dispRule("rule-edited", ledger.StatusActive)
