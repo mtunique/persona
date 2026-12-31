@@ -637,7 +637,7 @@ func (e *Engine) walkLocked(ctx context.Context) *dirWalk {
 		if ctx.Err() != nil {
 			return
 		}
-		ents, fresh := c.listDir(ctx, dir, rel)
+		ents, fresh := e.listDir(ctx, dir, rel)
 		changed = changed || fresh
 		for i := range ents {
 			switch d := &ents[i]; {

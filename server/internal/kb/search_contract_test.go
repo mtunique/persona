@@ -232,3 +232,34 @@ func TestSearchMissingArchiveFails(t *testing.T) {
 		t.Fatalf("tool search %q %v", text, err)
 	}
 }
+
+func TestSearchInitiallyAbsentReadOnlyRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "archive")
+	st, err := OpenReadOnly(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := t.TempDir()
+	tierWrite(t, extra, "one.md", "needle")
+	e := &Engine{Store: st, ExtraDirs: []string{extra}}
+	search := func() (string, error) {
+		text, _, _, _, _, _, err := e.SearchCoverageContext(t.Context(), "needle", "", false, 10, nil)
+		return text, err
+	}
+	if text, err := search(); err != nil || !strings.Contains(text, "one.md") {
+		t.Fatalf("initially absent archive: %q %v", text, err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatal("search created the archive")
+	}
+	tierWrite(t, root, "docs/two.md", "needle")
+	if text, err := search(); err != nil || !strings.Contains(text, "one.md") || !strings.Contains(text, "two.md") {
+		t.Fatalf("available archive: %q %v", text, err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := search(); !errors.Is(err, ErrSearchIncomplete) || text != "" {
+		t.Fatalf("lost archive: %q %v", text, err)
+	}
+}

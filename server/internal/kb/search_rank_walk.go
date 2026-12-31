@@ -39,7 +39,7 @@ func (e *Engine) rankedFilesContext(ctx context.Context, kind string, messages b
 			}
 			d := dirs[i]
 			paths[i] = d.fullPath(e.Store.Dir)
-			listings[i] = c.probeDir(paths[i], d.rel)
+			listings[i] = e.probeDir(paths[i], d.rel)
 		})
 		if ctx.Err() != nil {
 			return o
