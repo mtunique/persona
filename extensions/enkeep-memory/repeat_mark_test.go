@@ -202,10 +202,11 @@ func TestRepeatThresholdHardUndoAndMissingEntry(t *testing.T) {
 	if repeatWeeklyCount(st.S, e.ID) <= beforeWeekly || repeatRouteCount(st.S, e.ID) <= beforeRoute {
 		t.Fatal("five-place correction counts did not increase after repeat")
 	}
-	e.Evidence = append(e.Evidence, entry.Evidence{Source: entry.SrcAsk, Ref: "asks/later-same-day", Day: day,
+	live := st.S.Entries[e.ID]
+	live.Evidence = append(live.Evidence, entry.Evidence{Source: entry.SrcAsk, Ref: "asks/later-same-day", Day: day,
 		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Quote: "Synthetic later ordinary sentence"})
 	if err := a.ledgerHolder().Update(func(ls *ledger.State) (bool, error) {
-		ledger.AccountEntryToRuleWithPolicy(ls, st.S, e, ledger.RelReinforce, day, ledger.DefaultPolicy(), r.ID)
+		ledger.AccountEntryToRuleWithPolicy(ls, st.S, live, ledger.RelReinforce, day, ledger.DefaultPolicy(), r.ID)
 		return true, nil
 	}); err != nil {
 		t.Fatal(err)

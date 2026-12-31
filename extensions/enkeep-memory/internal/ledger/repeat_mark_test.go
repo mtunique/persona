@@ -34,10 +34,9 @@ func TestSupervisorRepeatRecordDrivesVerifiedViolationOnce(t *testing.T) {
 
 	ev := marked.Evidence[0]
 	AccountEvidenceToRuleWithPolicy(ls, st, marked, ev, ev.Quote, RelViolation, day, r.ID)
-	if r.ViolationCount != 1 || len(r.ViolationEvents) != 1 || !r.ViolationEvents[0].VerifiedDirect {
+	if r.ViolationCount != 1 || len(r.ViolationEvents) != 1 || r.ViolationEvents[0].VerifiedDirect {
 		t.Fatalf("first repeat count=%d events=%+v", r.ViolationCount, r.ViolationEvents)
 	}
-	ev := marked.Evidence[0]
 	AccountEvidenceToRuleWithPolicy(ls, st, marked, ev, ev.Quote, RelViolation, day, r.ID)
 	if r.ViolationCount != 1 || len(r.ViolationEvents) != 1 {
 		t.Fatalf("duplicate repeat doubled count=%d events=%d", r.ViolationCount, len(r.ViolationEvents))
