@@ -66,10 +66,7 @@ func ContractViolations(st *store.State, s *State, from, to string, cards int) [
 		if e == nil || !e.Live() || absorbed[e.ID] || len(e.Cats()) > 0 || e.OriginSpace != "" {
 			continue
 		}
-		hotDay := entry.FastHotDay(e)
-		if hotDay == "" || !st.EntryCorrectionForDay(e, hotDay) {
-			hotDay = entry.SupervisorRepeatDay(e, "")
-		}
+		hotDay := st.EntryCorrectionDay(e)
 		if hotDay == "" || !st.EntryCorrectionForDay(e, hotDay) {
 			continue
 		}

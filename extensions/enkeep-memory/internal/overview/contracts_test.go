@@ -574,6 +574,13 @@ func TestContractCandidates_DurableCalmFastHotDoesNotBypassScore(t *testing.T) {
 	if len(picked) != 1 || picked[0].ID != marked.ID {
 		t.Fatalf("supervisor-marked contract candidates=%+v, want %s", picked, marked.ID)
 	}
+	preserved := mk("e-preserved-direct", "rule", nil)
+	preserved.Evidence[0].Authority = entry.AuthDirectSelfCorrection
+	preserved.Verdicts = []entry.Verdict{{Disposition: &entry.DispositionRecord{Action: "merge", PendingDay: "2026-12-01"}}}
+	picked = contractCandidates(state(preserved), "")
+	if len(picked) != 1 || picked[0].ID != preserved.ID {
+		t.Fatalf("unmarked direct correction lost contract eligibility: %+v", picked)
+	}
 }
 
 func TestContractHard_CueAndConfirmationAndIgnoresRejectedFieldAlone(t *testing.T) {

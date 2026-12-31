@@ -48,6 +48,14 @@ func TestSupervisorRepeatRecordRestoresFreshRecallBonusAfterDisposition(t *testi
 	if _, ok := recentExplicitCorrectionRecallResolved(st, e, "2026-12-30", true); ok {
 		t.Fatal("unmarked decided entry unexpectedly earned correction recall")
 	}
+	e.Evidence[0].Authority = entry.AuthDirectSelfCorrection
+	if bonus, ok := recentExplicitCorrectionRecallResolved(st, e, "2026-12-30", true); !ok || bonus == 0 {
+		t.Fatalf("previously recognized direct correction lost recall after disposition: bonus=%d ok=%t", bonus, ok)
+	}
+	e.Verdicts[0].Disposition.Action = "discard"
+	if _, ok := recentExplicitCorrectionRecallResolved(st, e, "2026-12-30", true); ok {
+		t.Fatal("discarded direct correction earned recall")
+	}
 }
 
 func TestFreshDurableCalmRequirementGetsNoCorrectionBonusButRealOneDoes(t *testing.T) {

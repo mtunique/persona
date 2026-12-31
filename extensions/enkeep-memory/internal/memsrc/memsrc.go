@@ -1496,10 +1496,7 @@ func recentExplicitCorrectionRecallResolved(st *store.State, e *entry.Entry, asO
 		entry.IsAssistantNote(e.Origin) || st.EntryEvidenceCount(e) == 0 {
 		return 0, false
 	}
-	fastDay := entry.FastHotDay(e)
-	if fastDay == "" || !st.EntryCorrectionForDay(e, fastDay) {
-		fastDay = entry.SupervisorRepeatDay(e, "")
-	}
+	fastDay := st.EntryCorrectionDay(e)
 	isCorrection := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
 	if !st.EntryIsCorrectionForCount(e) {
 		return 0, false
@@ -1613,9 +1610,9 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 		if e.Status == entry.Dormant || e.Inferred || entry.IsAssistantNote(e.Origin) || st.EntryEvidenceCount(e) == 0 {
 			continue
 		}
-		fastDay := entry.FastHotDay(e)
+		fastDay := st.EntryCorrectionDay(e)
 		isCorr := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
-		if fastDay == "" && !isCorr && entry.SupervisorRepeatDay(e, "") == "" {
+		if fastDay == "" && !isCorr {
 			continue
 		}
 		age := recentCorrectionWindowDays + 1

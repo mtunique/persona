@@ -73,6 +73,55 @@ func TestUnmarkedCalmMergeDoesNotBecomeRepeat(t *testing.T) {
 	}
 }
 
+func TestDirectCorrectionSurvivesUnmarkedMergeAndDiscard(t *testing.T) {
+	day := "2026-12-28"
+	e := repeatToolEntry("entry-direct-preserved", day)
+	e.Evidence[0].Authority = entry.AuthDirectSelfCorrection
+	keep := dispRule("rule-keep-direct", ledger.StatusActive)
+	drop := dispRule("rule-drop-direct", ledger.StatusActive)
+	e.LedgerRef = drop.ID
+	a, st := newDispositionApp(t, map[string]*entry.Entry{e.ID: e}, keep, drop)
+	weekly := func() bool {
+		for _, stat := range overview.ContractViolations(st.S, nil, "2026-12-01", "2026-12-31", 0) {
+			if stat.ID == e.ID && stat.Recurrences > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	routeEvents := func() int {
+		events, _, _ := ledger.ViolationRouteV07(st.S, []string{e.ID}, "2026-12-29")
+		return len(events)
+	}
+	if !weekly() || routeEvents() != 1 {
+		t.Fatalf("baseline direct correction weekly=%v route=%d", weekly(), routeEvents())
+	}
+	out, err := callDecide(a, dispositionDecision{Action: "merge", KeepID: keep.ID, DropIDs: []string{drop.ID},
+		CorrectionIDs: []string{e.ID}, ExpectedRevisions: map[string]uint64{keep.ID: keep.Revision, drop.ID: drop.Revision}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !weekly() || routeEvents() != 1 || !st.S.EntryIsCorrectionForCount(st.S.Entries[e.ID]) {
+		t.Fatalf("unmarked merge lost direct correction: weekly=%v route=%d", weekly(), routeEvents())
+	}
+	if err := callUndo(a, out["op_id"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	if !weekly() || routeEvents() != 1 || !st.S.EntryIsCorrectionForCount(st.S.Entries[e.ID]) {
+		t.Fatalf("undo did not restore direct correction: weekly=%v route=%d", weekly(), routeEvents())
+	}
+
+	discard := repeatToolEntry("entry-direct-discard", day)
+	discard.Evidence[0].Authority = entry.AuthDirectSelfCorrection
+	a2, st2 := newDispositionApp(t, map[string]*entry.Entry{discard.ID: discard})
+	if _, err := callDecide(a2, dispositionDecision{Action: "discard", CorrectionIDs: []string{discard.ID}, Reason: "not a requirement"}); err != nil {
+		t.Fatal(err)
+	}
+	if st2.S.EntryIsCorrectionForCount(st2.S.Entries[discard.ID]) {
+		t.Fatal("discarded direct correction still counted")
+	}
+}
+
 func TestAbsentMemberSummaryStaysAbsentAcrossRepeatMarkAndUndo(t *testing.T) {
 	day := "2026-12-28"
 	e := repeatToolEntry("entry-repeat-no-summary", day)

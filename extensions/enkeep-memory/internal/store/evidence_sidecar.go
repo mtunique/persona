@@ -1832,10 +1832,20 @@ func (s *State) EntryCorrectionForDay(e *entry.Entry, day string) bool {
 	if strings.EqualFold(strings.TrimSpace(e.Type), "correction") {
 		return true
 	}
-	if entry.FastHotDay(e) == "" || s == nil {
+	if entry.CorrectionDay(e) == "" || s == nil {
 		return false
 	}
 	return s.EntryPassesBand0SecondaryGate(e) && s.EntryHasDirectSelfCorrection(e)
+}
+
+// EntryCorrectionDay returns the occurrence day used by weekly and recall freshness,
+// falling back to a supervisor repeat day only when the ordinary correction path does not qualify.
+func (s *State) EntryCorrectionDay(e *entry.Entry) string {
+	day := entry.CorrectionDay(e)
+	if !s.EntryCorrectionForDay(e, day) {
+		day = entry.SupervisorRepeatDay(e, "")
+	}
+	return day
 }
 
 // EntryAllHistoryEvidence reports whether e has at least one evidence row and every row has Era == EraHistory,

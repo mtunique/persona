@@ -61,6 +61,15 @@ func TestColdSummarySupervisorRepeatMarkAndUndo(t *testing.T) {
 	if refs, isCorr := build(); refs != 0 || isCorr {
 		t.Fatalf("undone cold summary refs=%d isCorr=%v", refs, isCorr)
 	}
+	leaf.Evidence[0].Authority = entry.AuthDirectSelfCorrection
+	leaf.Verdicts = []entry.Verdict{{Disposition: &entry.DispositionRecord{Action: "merge", PendingDay: "2026-12-28"}}}
+	if refs, isCorr := build(); refs != 1 || !isCorr {
+		t.Fatalf("unmarked direct correction lost cold count: refs=%d isCorr=%v", refs, isCorr)
+	}
+	leaf.Verdicts[0].Disposition.Action = "discard"
+	if refs, isCorr := build(); refs != 0 || isCorr {
+		t.Fatalf("discard kept cold count: refs=%d isCorr=%v", refs, isCorr)
+	}
 }
 
 func TestColdSummariesCountOnlyRealCorrectionsWithFreshMarker(t *testing.T) {
