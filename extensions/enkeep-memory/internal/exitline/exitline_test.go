@@ -315,17 +315,24 @@ func TestSameBodyMergeSuppressesTailWhenAnyActiveNeedsNoCite(t *testing.T) {
 		{ID: unE.ID, Body: unE.Choice, Situation: unE.Situation, Reading: &unR},
 	}
 
-	// At greenhouse: limited item is active and needs no cite -> merged line has NO tail, both conditions side-by-side.
+	// At greenhouse: the limited and unstated readings stay as separate place buckets.
 	atGH, _ := FormatLines(pair, Options{Session: &settle.SessionFacts{
 		Place: settle.Place{System: settle.SystemPersona, Space: "garden", Project: "greenhouse"},
 		Actor: settle.ActorWorker,
 		Now:   "2026-12-05",
 	}})
-	if len(atGH) != 1 || atGH[0].Dropped || atGH[0].Cite || strings.Contains(atGH[0].Text, "〔出自") {
-		t.Fatalf("at greenhouse: expected merged line without tail, got %+v", atGH)
+	if len(atGH) != 2 {
+		t.Fatalf("at greenhouse: expected place-distinct lines, got %+v", atGH)
 	}
-	if !strings.Contains(atGH[0].Text, "播种育苗时") || !strings.Contains(atGH[0].Text, "整理工具架时") {
-		t.Fatalf("at greenhouse: expected both active conditions side-by-side, got %q", atGH[0].Text)
+	joined := ""
+	for _, result := range atGH {
+		if result.Dropped {
+			t.Fatalf("at greenhouse: unexpected dropped line: %+v", result)
+		}
+		joined += result.Text
+	}
+	if !strings.Contains(joined, "播种育苗时") || !strings.Contains(joined, "整理工具架时") {
+		t.Fatalf("at greenhouse: expected both conditions across lines, got %q", joined)
 	}
 
 	// At patio (unrelated): limited item is hidden; only unstated(shed) is active -> carries shed citation tail!

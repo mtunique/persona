@@ -2434,17 +2434,6 @@ func BodyKey(body string) string {
 	return norm.Q(StripLeadingTag(cleanText(body)))
 }
 
-func foldItemForWire(it Item, opts Options) settle.WireApplicability {
-	switch {
-	case opts.FoldForWire != nil:
-		return opts.FoldForWire(it.ID, *it.Reading, it.Corrections, opts.Now, opts.HubReincluded)
-	case opts.ReadCache != nil && it.ID != "":
-		return opts.ReadCache.FoldForWire(it.ID, *it.Reading, it.Corrections, opts.Now, opts.HubReincluded)
-	default:
-		return settle.FoldForWire(*it.Reading, it.Corrections, opts.Now, opts.HubReincluded)
-	}
-}
-
 func itemPlaceSignature(it Item) string {
 	if it.Reading == nil {
 		return ""
@@ -2494,36 +2483,11 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 	}
 	var buckets []bucket
 	byKey := make(map[string]int, len(items))
-	bodyKeys := make([]string, len(items))
-	placeSigs := make([]string, len(items))
-	baseSigs := make(map[string]map[string]bool)
-	for i, it := range items {
-		bodyKeys[i] = BodyKey(it.Body)
-		if bodyKeys[i] == "" || opts.NoMergeSameBody {
-			continue
-		}
-		base := strings.TrimSpace(it.Lane) + "\x1f" + bodyKeys[i]
-		placeSigs[i] = itemPlaceSignature(it)
-		if placeSigs[i] != "" {
-			if baseSigs[base] == nil {
-				baseSigs[base] = map[string]bool{}
-			}
-			baseSigs[base][placeSigs[i]] = true
-		}
-	}
-	soleSig := make(map[string]string)
-	for base, sigs := range baseSigs {
-		if len(sigs) == 1 {
-			for sig := range sigs {
-				soleSig[base] = sig
-			}
-		}
-	}
 
-	for i, it := range items {
+	for _, it := range items {
 		stats.Total++
 		lane := strings.TrimSpace(it.Lane)
-		key := bodyKeys[i]
+		key := BodyKey(it.Body)
 		if key == "" {
 			buckets = append(buckets, bucket{lane: lane, key: "", items: []Item{it}})
 			continue
@@ -2532,12 +2496,7 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			buckets = append(buckets, bucket{lane: lane, key: key, items: []Item{it}})
 			continue
 		}
-		base := lane + "\x1f" + key
-		placeSig := placeSigs[i]
-		if only, ok := soleSig[base]; ok {
-			placeSig = only
-		}
-		groupKey := base + "\x1f" + placeSig
+		groupKey := lane + "\x1f" + itemPlaceSignature(it) + "\x1f" + key
 		if idx, ok := byKey[groupKey]; ok {
 			buckets[idx].items = append(buckets[idx].items, it)
 		} else {
@@ -3121,7 +3080,15 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 	}
 
 	// Session-agnostic mode: fold via opts.FoldForWire, opts.ReadCache, or settle.FoldForWire.
-	wire := foldItemForWire(it, opts)
+	var wire settle.WireApplicability
+	switch {
+	case opts.FoldForWire != nil:
+		wire = opts.FoldForWire(it.ID, r, it.Corrections, opts.Now, opts.HubReincluded)
+	case opts.ReadCache != nil && it.ID != "":
+		wire = opts.ReadCache.FoldForWire(it.ID, r, it.Corrections, opts.Now, opts.HubReincluded)
+	default:
+		wire = settle.FoldForWire(r, it.Corrections, opts.Now, opts.HubReincluded)
+	}
 	ev.inexact = append([]string(nil), wire.Inexact...)
 	ev.violations = append([]string(nil), wire.Violations...)
 	ev.noSendReason = wire.NoSendReason

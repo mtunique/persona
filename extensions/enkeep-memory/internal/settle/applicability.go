@@ -454,16 +454,13 @@ func ActorFromSessionClass(source string, c entry.SessionClass) (ActorRole, bool
 // entry projection. It is a pure calculation: no I/O, no model, no
 // clock. The result is deterministic for a given input; output order never
 // depends on evidence row order.
-// SuppressLegacyProjectBinding reports whether an old model/metadata-written
-// project scope is provenance rather than a verified requirement limit. Only
-// ledger rules, interaction entries and universal contracts enter this review;
-// unclassified and all other kinds keep their existing bindings. Daily/21+
-// extraction retains the newer explicit-scope semantics.
+// legacyScopeReviewKindAllowed limits review to approved requirement kinds.
 func legacyScopeReviewKindAllowed(facet, memoryClass string, ledger bool) bool {
 	return ledger || entry.Facet(facet) == entry.Interaction ||
 		entry.MemoryClass(memoryClass) == entry.ClassUniversalContract
 }
 
+// SuppressLegacyProjectBinding reports whether an old project scope is citation-only.
 func SuppressLegacyProjectBinding(facet, memoryClass, originVersion string, ledger bool) bool {
 	if !legacyScopeReviewKindAllowed(facet, memoryClass, ledger) {
 		return false

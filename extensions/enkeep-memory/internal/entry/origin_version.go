@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// DailyPromptAtLeast reports whether a daily prompt version ("daily/9") is n or later.
+// DailyPromptAtLeast reports whether a daily prompt version is n or later.
 func DailyPromptAtLeast(prompt string, n int) bool {
 	v, ok := strings.CutPrefix(prompt, "daily/")
 	if !ok {
@@ -15,7 +15,6 @@ func DailyPromptAtLeast(prompt string, n int) bool {
 	return err == nil && i >= n
 }
 
-// OriginVersionDailyAtLeast checks an originVersion such as "daily/21@rules/5".
 func OriginVersionDailyAtLeast(originVersion string, n int) bool {
 	prompt, _, _ := strings.Cut(strings.TrimSpace(originVersion), "@")
 	return DailyPromptAtLeast(prompt, n)

@@ -91,14 +91,10 @@ type ClaimsContext struct {
 	// without reading the evidence sidecar on disk (used for cache keying).
 	EntryEvidenceCount func(*entry.Entry) int `json:"-"`
 	// EntryByID resolves a cold member's existing classification metadata.
-	EntryByID func(string) *entry.Entry `json:"-"`
-	// ScopeEntry is the member currently being read. Nil means its classification
-	// is unavailable, so legacy project bindings stay unchanged.
-	ScopeEntry *entry.Entry `json:"-"`
-	// ScopeUserOwned preserves an explicit user-edited/confirmed ledger carrier.
-	ScopeUserOwned bool `json:"-"`
-	// ScopeOriginVersion carries a ledger origin when no backing entry is available.
-	ScopeOriginVersion string `json:"-"`
+	EntryByID          func(string) *entry.Entry `json:"-"`
+	ScopeEntry         *entry.Entry              `json:"-"`
+	ScopeUserOwned     bool                      `json:"-"`
+	ScopeOriginVersion string                    `json:"-"`
 }
 
 func ctxEntryPersonFact(ctx ClaimsContext, e *entry.Entry) bool {
@@ -2933,9 +2929,8 @@ func placeSetKey(ps []Place) string {
 	return strings.Join(ks, "|")
 }
 
-// ReadingPlaceSignature identifies the computed place constraints for
-// same-body exit dedup. Citation-only/unstated places deliberately do not
-// distinguish otherwise identical requirements.
+// ReadingPlaceSignature identifies computed place constraints for exit dedup;
+// citation-only/unstated places do not distinguish identical requirements.
 func ReadingPlaceSignature(r ClaimsReading) string {
 	var b strings.Builder
 	for _, g := range r.Groups {
