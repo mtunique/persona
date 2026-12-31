@@ -53,7 +53,8 @@ struct ChatHotPathTests {
         #expect(map.isEmpty)
         #expect(map == ReplyUsageMap(), "two empty maps are the same map")
 
-        #expect(map.publish(["a#0": usageView("Worth $0.12")]))
+        let first = map.publish(["a#0": usageView("Worth $0.12")])
+        #expect(first)
         let published = map
         #expect(published != ReplyUsageMap())
         #expect(map["a#0"]?.label == "Worth $0.12")
@@ -61,7 +62,8 @@ struct ChatHotPathTests {
 
         // The loader computing the same views again (every catalog answer, every new item) leaves the map as it was,
         // so the rows reading it see no change.
-        #expect(!map.publish(["a#0": usageView("Worth $0.12")]))
+        let repeated = map.publish(["a#0": usageView("Worth $0.12")])
+        #expect(!repeated)
         #expect(map == published)
         #expect(map.revision == published.revision)
     }
@@ -69,7 +71,8 @@ struct ChatHotPathTests {
     @Test func replyUsageMapTakesANewRevisionForNewViews() {
         var map = ReplyUsageMap(["a#0": usageView("Worth $0.12")])
         let before = map
-        #expect(map.publish(["a#0": usageView("Worth $0.12", lines: ["Request details", "Tokens: 99 total"])]))
+        let changed = map.publish(["a#0": usageView("Worth $0.12", lines: ["Request details", "Tokens: 99 total"])])
+        #expect(changed)
         #expect(map != before)
         #expect(map.revision != before.revision)
 
@@ -78,7 +81,8 @@ struct ChatHotPathTests {
         #expect(other != map)
 
         // Emptied, it is the environment's default again.
-        #expect(map.publish([:]))
+        let emptied = map.publish([:])
+        #expect(emptied)
         #expect(map == ReplyUsageMap())
     }
 
