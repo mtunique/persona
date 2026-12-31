@@ -205,6 +205,16 @@ func TestSinglePassDeadlineReachesAllSources(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || partial || text != "" || reads.Load() >= 160 || reads.Load() <= 10 {
 		t.Fatalf("interrupted scan text=%q err=%v partial=%v reads=%d", text, err, partial, reads.Load())
 	}
+	findReadHook = prior
+	text, _, _, _, _, partial, err = e.SearchCoverageContext(t.Context(), "cobalt evidence", "", true, 200, nil)
+	if err != nil || partial {
+		t.Fatalf("retry failed: %v", err)
+	}
+	for _, prefix := range []string{"chats/", "docs/", "projects/", "moments/", "outside-"} {
+		if !strings.Contains(text, prefix) {
+			t.Fatalf("missing %s after retry: %s", prefix, text)
+		}
+	}
 }
 
 func TestSearchQueueBudgetAndPriority(t *testing.T) {

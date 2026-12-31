@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-
 	"fmt"
 	"strings"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extmgr"
+	"github.com/nwverse/persona/server/internal/extmgr/memoryhost"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
@@ -70,17 +70,20 @@ func guestPartition(ctx context.Context) string {
 
 // Disabled and denied sources are outside the requested search. A configured
 // source that failed cannot be represented as a successful empty response.
-type recallStatus uint8
+type recallStatus struct {
+	err              error
+	denied, disabled bool
+}
 
-const (
-	recallFailed recallStatus = iota
-	recallTimeout
-	recallDenied
-	recallDisabled
-	recallComplete
+var (
+	recallFailed   = recallStatus{err: kb.ErrSearchIncomplete}
+	recallTimeout  = recallStatus{err: context.DeadlineExceeded}
+	recallDenied   = recallStatus{denied: true}
+	recallDisabled = recallStatus{disabled: true}
+	recallComplete = recallStatus{}
 )
 
-func (s recallStatus) failed() bool { return s == recallFailed || s == recallTimeout }
+func (s recallStatus) failed() bool { return s.err != nil }
 
 func (c *Component) searchRecall(ctx context.Context, e *kb.Engine, query, kind string, messages bool) ([]assistantwire.KBSemanticMatch, recallStatus) {
 	caller := kbrel.CallerFromContext(ctx)
@@ -128,6 +131,9 @@ func (c *Component) searchRecall(ctx context.Context, e *kb.Engine, query, kind 
 	}
 	reads := reader.PrimaryMemorySceneReads(readCtx, bounds, params, includeAssistantOnly)
 	for _, r := range reads {
+		if errors.Is(r.Err, memoryhost.ErrReadNotGranted) && len(reads) == 1 {
+			return nil, recallDenied
+		}
 		if errors.Is(r.Err, context.DeadlineExceeded) {
 			return nil, recallTimeout
 		}

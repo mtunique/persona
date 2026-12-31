@@ -5,11 +5,11 @@ import (
 	"errors"
 	"os"
 	"strconv"
-
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // Foreground searches share the same disks and CPU as the index. By default two scans run at once; further callers wait

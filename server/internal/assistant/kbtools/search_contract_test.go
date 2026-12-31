@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extmgr"
+	"github.com/nwverse/persona/server/internal/extmgr/memoryhost"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
 )
@@ -29,6 +30,7 @@ func TestRecallCompletionContract(t *testing.T) {
 		{"disabled", ctx, nil, recallDisabled},
 		{"no permission", WithMemoryPersonal(ctx, false), factRead{{Err: context.DeadlineExceeded}}, recallDenied},
 		{"guest without partition", guest, factRead{{Err: context.DeadlineExceeded}}, recallDenied},
+		{"provider grant denied", ctx, factRead{{Err: memoryhost.ErrReadNotGranted}}, recallDenied},
 		{"complete miss", ctx, factRead{empty}, recallComplete},
 		{"timeout", ctx, factRead{{Err: context.DeadlineExceeded}}, recallTimeout},
 		{"one source failed", ctx, factRead{empty, {Err: errors.New("private reason")}}, recallFailed},

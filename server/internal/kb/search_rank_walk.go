@@ -46,6 +46,11 @@ func (e *Engine) rankedFilesContext(ctx context.Context, kind string, messages b
 		}
 		var next []*dirEnt
 		for i, l := range listings {
+			if l.failed {
+				searchStatsFromContext(ctx).noteInterrupted()
+				c.dropWalkLocked()
+				return searchOrder{}
+			}
 			if c.keepDir(paths[i], l) {
 				c.walked = false
 			}

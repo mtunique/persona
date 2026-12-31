@@ -316,6 +316,8 @@ func (e *Engine) searchHybrid(ctx context.Context, epoch uint64, report searchRe
 		s.recording = req.handoff.recording
 	}
 	x, overflow := s.snapshot(messages, epoch)
+	rankStart := time.Now()
+	defer func() { stats.scanDone(rankStart) }()
 	if x == nil {
 		stats.noteInterrupted()
 		return report, false
@@ -338,8 +340,10 @@ func (e *Engine) searchHybrid(ctx context.Context, epoch uint64, report searchRe
 			break
 		}
 	}
+	stats.scanDone(rankStart)
 	plan.scanOverflow(overflow)
 	plan.refresh(req.order)
+	rankStart = time.Now()
 	var hits []tieredHit
 	strict := false
 	relaxed := plan.relaxed

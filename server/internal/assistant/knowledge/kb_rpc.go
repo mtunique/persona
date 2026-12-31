@@ -529,6 +529,13 @@ func kbSearchRPCStopError(reason, cause string) error {
 	}
 }
 
+func searchContextError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return retrySearchRPC(errKBSearchBudget, kbwire.SearchStopScanTruncated, kbwire.SearchCauseDeadline)
+	}
+	return retrySearchRPC(errKBSearchIncomplete, kbwire.SearchStopCanceled, kbwire.SearchCauseCanceled)
+}
+
 func retrySearchRPC(err error, reason, cause string) error {
 	data, _ := json.Marshal(map[string]any{"retryable": true, "stop_reason": reason, "stop_cause": cause})
 	return &rpc.Error{Code: assistantwire.CodeKBUnavailable, Message: err.Error(), Data: data}
@@ -536,6 +543,9 @@ func retrySearchRPC(err error, reason, cause string) error {
 
 func (c *Component) kbSearchRPC(ctx context.Context, search assistantwire.KBSearchParams) (*assistantwire.KBSearchResult, error) {
 	const method = assistantwire.MethodKBSearch
+	if ctx.Err() != nil {
+		return nil, searchContextError(ctx.Err())
+	}
 	if strings.TrimSpace(assistantwire.EntriesReader(ctx)) == "" {
 		defer c.trackForeground()()
 		c.kbPressure.noteInteraction(time.Now())
@@ -550,7 +560,7 @@ func (c *Component) kbSearchRPC(ctx context.Context, search assistantwire.KBSear
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	return doExtRead(c, ctx, e, method, kbSearchParamsKey(search), cloneKBSearchResult, costKBSearchResult, func(rctx context.Context, grant DocGrant) (*assistantwire.KBSearchResult, error) {
+	result, err := doExtRead(c, ctx, e, method, kbSearchParamsKey(search), cloneKBSearchResult, costKBSearchResult, func(rctx context.Context, grant DocGrant) (*assistantwire.KBSearchResult, error) {
 		skipPath := kb.DocSkipPath(e, func(sensitive bool, category string) bool {
 			return kbDocHiddenForGrant(grant, sensitive, category)
 		})
@@ -575,6 +585,10 @@ func (c *Component) kbSearchRPC(ctx context.Context, search assistantwire.KBSear
 		}
 		return &assistantwire.KBSearchResult{Hits: hits}, nil
 	})
+	if ctx.Err() != nil {
+		return nil, searchContextError(ctx.Err())
+	}
+	return result, err
 }
 
 func (c *Component) kbExtensionUpdateRPC(ctx context.Context, env assistantwire.KBExtensionUpdate) (*assistantwire.KBUpdateResult, error) {

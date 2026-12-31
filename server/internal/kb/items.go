@@ -1043,7 +1043,9 @@ func (s *searcher) scanExtraDirs() {
 		if s.full() || s.stopped() {
 			return
 		}
+		started := time.Now()
 		readable, timeout := s.e.extraDirAnswers(s.ctx, dir)
+		s.stats.walkDone(started, 0)
 		if timeout || !readable {
 			s.stats.noteInterrupted()
 			return

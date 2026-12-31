@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -558,9 +559,8 @@ func (s *Component) routes() {
 			type kbSearchResultsResponse struct {
 				Results          []kb.Result `json:"results"`
 				MeetingNoMatched bool        `json:"meeting_no_matched,omitempty"`
-
-				StopReason string `json:"stop_reason"`
-				StopCause  string `json:"stop_cause,omitempty"`
+				StopReason       string      `json:"stop_reason"`
+				StopCause        string      `json:"stop_cause,omitempty"`
 			}
 			filterMeetingNo := func(res []kb.Result) ([]kb.Result, bool) {
 				return filterKBMeetingNo(e, kind, r.URL.Query().Get("meeting_no"), res)
@@ -573,7 +573,7 @@ func (s *Component) routes() {
 					stopCause = kbwire.NormalizeSearchCause(stopCause)
 				}
 				if err := r.Context().Err(); err != nil {
-					writeKBSearchIncomplete(w, kbwire.SearchStopCanceled, kbwire.SearchCauseCanceled)
+					writeKBSearchContextError(w, err)
 					return
 				}
 				if searchErr != nil {
@@ -592,7 +592,6 @@ func (s *Component) routes() {
 				}
 				apierr.WriteJSON(w, kbSearchResultsResponse{
 					Results: res, MeetingNoMatched: matched,
-
 					StopReason: stopReason, StopCause: stopCause,
 				})
 				return
@@ -619,7 +618,7 @@ func (s *Component) routes() {
 				stopCause = kbwire.NormalizeSearchCause(stopCause)
 			}
 			if err := r.Context().Err(); err != nil {
-				writeKBSearchIncomplete(w, kbwire.SearchStopCanceled, kbwire.SearchCauseCanceled)
+				writeKBSearchContextError(w, err)
 				return
 			}
 			res, matched := filterMeetingNo(res)
@@ -632,7 +631,6 @@ func (s *Component) routes() {
 			}
 			apierr.WriteJSON(w, kbSearchResultsResponse{
 				Results: res, MeetingNoMatched: matched,
-
 				StopReason: stopReason, StopCause: stopCause,
 			})
 			return
@@ -651,7 +649,7 @@ func (s *Component) routes() {
 			stopCause = kbwire.NormalizeSearchCause(stopCause)
 		}
 		if err := r.Context().Err(); err != nil {
-			writeKBSearchIncomplete(w, kbwire.SearchStopCanceled, kbwire.SearchCauseCanceled)
+			writeKBSearchContextError(w, err)
 			return
 		}
 		if searchErr != nil || kbSearchFailed(len(hits), stopReason) {
@@ -697,6 +695,14 @@ func filterKBMeetingNo(e *kb.Engine, kind, rawWant string, res []kb.Result) ([]k
 
 func kbSearchFailed(hits int, reason string) bool {
 	return kbwire.SearchStopIsIncomplete(reason) || hits == 0 && reason != kbwire.SearchStopComplete
+}
+
+func writeKBSearchContextError(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeKBSearchIncomplete(w, kbwire.SearchStopScanTruncated, kbwire.SearchCauseDeadline)
+		return
+	}
+	writeKBSearchIncomplete(w, kbwire.SearchStopCanceled, kbwire.SearchCauseCanceled)
 }
 
 // writeKBSearchIncomplete is a retryable read failure, not a successful empty array. The stop reason is a closed enum;

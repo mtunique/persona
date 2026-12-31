@@ -362,10 +362,11 @@ type dirWalk struct {
 }
 
 type dirListing struct {
-	stat  fileStat
-	ents  []dirEnt
-	gen   uint64
-	bytes int64
+	failed bool // an I/O failure is distinct from a valid uncached directory
+	stat   fileStat
+	ents   []dirEnt
+	gen    uint64
+	bytes  int64
 }
 
 // dirEnt is a directory's child with what the searches would otherwise work out for every file on every search.
@@ -415,8 +416,11 @@ func under(rel, sub string) bool {
 
 // listDir returns a directory's entries sorted by name, and whether they were read now rather than kept; rel is the
 // directory's path relative to the data dir ("" for itself). Called with walkMu held.
-func (c *findCache) listDir(dir, rel string) ([]dirEnt, bool) {
+func (c *findCache) listDir(ctx context.Context, dir, rel string) ([]dirEnt, bool) {
 	l := c.probeDir(dir, rel)
+	if l.failed {
+		searchStatsFromContext(ctx).noteInterrupted()
+	}
 	return l.ents, c.keepDir(dir, l)
 }
 
@@ -425,7 +429,7 @@ func (c *findCache) listDir(dir, rel string) ([]dirEnt, bool) {
 func (c *findCache) probeDir(dir, rel string) *dirListing {
 	fi, err := os.Stat(dir)
 	if err != nil {
-		return &dirListing{}
+		return &dirListing{failed: true}
 	}
 	st := fileStat{path: dir, mod: fi.ModTime().UnixNano(), size: fi.Size()}
 	if l := c.dirs[dir]; l != nil && l.stat == st {
@@ -446,7 +450,7 @@ func (c *findCache) probeDir(dir, rel string) *dirListing {
 		}
 		ents = append(ents, newDirEnt(rel, d.Name(), d.IsDir()))
 	}
-	l := &dirListing{ents: ents}
+	l := &dirListing{ents: ents, failed: err != nil}
 	l.bytes = dirListingBytes(dir, l)
 	if err == nil && !settling(st) {
 		l.stat = st

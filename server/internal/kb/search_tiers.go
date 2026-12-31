@@ -677,7 +677,9 @@ func (e *Engine) searchTieredOnce(ctx context.Context, epoch uint64, coverage *s
 	var extraDirs []string
 	if kindFilter == "" && !skipExtraDirs {
 		for _, dir := range e.ExtraDirs {
+			started := time.Now()
 			readable, unanswered := e.extraDirAnswers(ctx, dir)
+			searchStatsFromContext(ctx).walkDone(started, 0)
 			if unanswered || !readable {
 				searchStatsFromContext(ctx).noteInterrupted()
 				return report

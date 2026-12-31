@@ -332,6 +332,9 @@ func (s *tieredScan) selectView(messages bool) *viewSelection {
 				}
 			}
 			stats[i] = s.req.statCandidate(d.rel, d.fullPath(e.Store.Dir))
+			if !stats[i].ok && !s.req.dirty[d.rel] {
+				s.stats.noteInterrupted()
+			}
 			s.stats.noteStat()
 		}
 	})
@@ -433,6 +436,8 @@ func (s *tieredScan) snapshot(messages bool, epoch uint64) (*v2Snapshot, []*dirE
 			return nil, nil
 		}
 	}
+	scanStart := time.Now()
+	defer s.stats.scanDone(scanStart)
 	files := make([]v2File, len(selected))
 	// Keep small-file read buffers local to this build. Only the independent
 	// replay-filtered string is retained beyond the read.

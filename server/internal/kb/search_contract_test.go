@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -24,31 +24,41 @@ func TestSearchBurstAdmission(t *testing.T) {
 		tierWrite(t, dir, "docs/second.md", "needle second")
 		gate := e.searchGateState()
 		start := make(chan struct{})
-		var active, peak atomic.Int32
-		hold := func(string) bool {
-			n := active.Add(1)
-			for prev := peak.Load(); n > prev; prev = peak.Load() {
-				if peak.CompareAndSwap(prev, n) {
-					break
-				}
-			}
-			<-start
-			active.Add(-1)
-			return false
-		}
+		unblock := sync.OnceFunc(func() { close(start) })
+		defer unblock()
+		entered := make(chan struct{}, 2)
 		results := make(chan error, 18)
 		for range 18 {
 			go func() {
-				hits, err := e.SearchFilteredContext(t.Context(), "needle", false, 10, hold)
+				// Announce each search once, independent of how many candidate
+				// filters run concurrently within that search.
+				var once sync.Once
+				hits, err := e.SearchFilteredContext(t.Context(), "needle", false, 10, func(string) bool {
+					once.Do(func() {
+						select {
+						case entered <- struct{}{}:
+						case <-start:
+						}
+					})
+					<-start
+					return false
+				})
 				if err == nil && len(hits) != 2 {
 					err = fmt.Errorf("queued request returned %d hits", len(hits))
 				}
 				results <- err
 			}()
 		}
+		for range 2 {
+			select {
+			case <-entered:
+			case err := <-results:
+				t.Fatalf("scan exited before reaching the barrier: %v", err)
+			}
+		}
 		synctest.Wait()
-		if gate.running != 2 || gate.waiting != 16 || peak.Load() != 2 {
-			t.Fatalf("running=%d waiting=%d peak=%d", gate.running, gate.waiting, peak.Load())
+		if gate.running != 2 || gate.waiting != 16 {
+			t.Fatalf("running=%d waiting=%d", gate.running, gate.waiting)
 		}
 		for range 64 {
 			hits, reason, _, err := e.SearchFilteredContextOutcome(WithBackgroundSearch(t.Context()), "needle", false, 10, nil)
@@ -56,13 +66,13 @@ func TestSearchBurstAdmission(t *testing.T) {
 				t.Fatalf("overload: %v %s %v", hits, reason, err)
 			}
 		}
-		close(start)
+		unblock()
 		for range 18 {
 			if err := <-results; err != nil {
 				t.Fatal(err)
 			}
 		}
-		if e.SearchActive() || gate.outstanding.Load() != 0 || peak.Load() != 2 {
+		if e.SearchActive() || gate.outstanding.Load() != 0 {
 			t.Fatal("slot leak or concurrency exceeded")
 		}
 		hits, err := e.SearchFilteredContext(t.Context(), "needle", false, 10, nil)
@@ -204,5 +214,21 @@ func TestAgentSearchWorkLimitVersusPage(t *testing.T) {
 	bg, limited, err = SearchAgentBackground(t.Context(), archive, "", "needle")
 	if !errors.Is(err, ErrSearchIncomplete) || limited || bg != nil {
 		t.Fatalf("background scan: %v %v %v", bg, limited, err)
+	}
+}
+
+func TestSearchMissingArchiveFails(t *testing.T) {
+	e, dir := tierTestEngine(t)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := e.SearchFilteredContext(t.Context(), "needle", false, 10, nil); hits != nil || !errors.Is(err, ErrSearchIncomplete) {
+		t.Fatalf("line search %v %v", hits, err)
+	}
+	if hits, reason, _ := e.FindContextOutcome(t.Context(), "needle", 10); hits != nil || reason != kbwire.SearchStopIncomplete {
+		t.Fatalf("ranked search %v %s", hits, reason)
+	}
+	if text, _, _, _, _, partial, err := e.SearchCoverageContext(t.Context(), "needle", "", false, 10, nil); text != "" || partial || !errors.Is(err, ErrSearchIncomplete) {
+		t.Fatalf("tool search %q %v", text, err)
 	}
 }

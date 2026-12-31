@@ -363,7 +363,7 @@ func (s *tieredScan) readCandidate(c *scanCandidate) (*findText, bool) {
 		t, _, ok = s.engine.searchTextAtRel(path, d.rel, s.gen, s.recording, s.stats)
 	}
 	s.stats.readDone(start, ok)
-	if !ok && (c.extra || !recordingViewFile(d.rel)) {
+	if !ok && (c.extra || !recordingViewFile(d.rel) && !s.req.dirty[d.rel]) {
 		s.stats.noteInterrupted()
 	}
 	return t, countOnly
