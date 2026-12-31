@@ -336,6 +336,7 @@ func (e *Entry) LatestDisposition() *DispositionRecord {
 	return nil
 }
 
+// SupervisorRepeatDay returns the newest repeat-mark day matching day; an empty day matches any occurrence.
 func SupervisorRepeatDay(e *Entry, day string) string {
 	latest := ""
 	if e == nil {

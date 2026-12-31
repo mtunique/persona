@@ -1610,11 +1610,10 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 		if e.Status == entry.Dormant || e.Inferred || entry.IsAssistantNote(e.Origin) || st.EntryEvidenceCount(e) == 0 {
 			continue
 		}
-		fastDay := st.EntryCorrectionDay(e)
-		isCorr := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
-		if fastDay == "" && !isCorr {
+		if !st.EntryIsCorrectionForCount(e) {
 			continue
 		}
+		isCorr := strings.EqualFold(strings.TrimSpace(e.Type), "correction")
 		age := recentCorrectionWindowDays + 1
 		consider := func(day string) {
 			a, ok := entry.AgeDays(day, asOfDay)
@@ -1633,7 +1632,7 @@ func recentLedgerCorrectionRecallBonus(st *store.State, r entry.ResidentLedgerIt
 			// type=="correction" rows, or fast_hot entries carrying a fresh
 			// direct_self_correction owner quote (durable fast_hot + stale/ordinary
 			// quotes never earn the correction boost).
-			if isCorr || (!ev.Reported && ev.Authority == entry.AuthDirectSelfCorrection) || st.EntryCorrectionForEvidence(e, ev) {
+			if isCorr || (!ev.Reported && ev.Authority == entry.AuthDirectSelfCorrection) || st.SupervisorMarkedEvidence(e, ev) {
 				consider(ev.Day)
 			}
 		}

@@ -1827,7 +1827,7 @@ func (s *State) EntryCorrectionForEvidence(e *entry.Entry, ev entry.Evidence) bo
 	if e == nil || s.entryDiscarded(e) {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(e.Type), "correction") || s.entryOrdinaryCorrection(e) || s.supervisorMarkedEvidence(e, ev)
+	return strings.EqualFold(strings.TrimSpace(e.Type), "correction") || s.entryOrdinaryCorrection(e) || s.SupervisorMarkedEvidence(e, ev)
 }
 
 func (s *State) entryDiscarded(e *entry.Entry) bool {
@@ -1849,7 +1849,8 @@ func (s *State) entryOrdinaryCorrection(e *entry.Entry) bool {
 	return s != nil && s.correctionDay(e) != "" && s.EntryPassesBand0SecondaryGate(e) && s.EntryHasDirectSelfCorrection(e)
 }
 
-func (s *State) supervisorMarkedEvidence(e *entry.Entry, ev entry.Evidence) bool {
+// SupervisorMarkedEvidence reports whether ev itself is verified owner speech on a supervisor-marked day.
+func (s *State) SupervisorMarkedEvidence(e *entry.Entry, ev entry.Evidence) bool {
 	if s == nil || entry.SupervisorRepeatDay(e, ev.Day) == "" {
 		return false
 	}
@@ -1857,7 +1858,8 @@ func (s *State) supervisorMarkedEvidence(e *entry.Entry, ev entry.Evidence) bool
 	return q != "" && entry.IsVerifiedOwnerEvidenceResolved(ev, s.QuoteHint(ev.Ref), q, true)
 }
 
-// EntryCorrectionDay returns the freshness day used by weekly and recall.
+// EntryCorrectionDay returns the ordinary occurrence day, falling back to the repeat-mark day
+// when the ordinary correction path does not qualify.
 func (s *State) EntryCorrectionDay(e *entry.Entry) string {
 	if e == nil || s.entryDiscarded(e) {
 		return ""
