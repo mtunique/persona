@@ -38,10 +38,7 @@ private struct BotUnsentRow: View {
             HStack(spacing: Theme.Space.s) {
                 Text(state).font(Theme.Font.label).foregroundStyle(.secondary)
                 Spacer(minLength: Theme.Space.s)
-                Button {
-                    UIPasteboard.general.string = words.text
-                    Haptics.success()
-                } label: {
+                Button(action: copy) {
                     Label("Copy [Readiness Views d37380]", systemImage: Theme.Icon.copy).lineLimit(1)
                 }
                 .font(Theme.Font.label)
@@ -52,6 +49,12 @@ private struct BotUnsentRow: View {
         .card()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bot-blocked.words")
+    }
+
+    /// A plain copy of the words shown, and nothing else: no entry of its own (docs/architecture/core-ui-governance.md).
+    private func copy() {
+        UIPasteboard.general.string = words.text
+        Haptics.success()
     }
 
     private var state: String {
