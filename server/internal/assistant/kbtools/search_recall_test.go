@@ -106,7 +106,7 @@ func TestKBSearchRequestsAssistantOnlyForKnownPersonalMain(t *testing.T) {
 				if params.Query != "milestone" || params.Space != space || includeAssistantOnly != tc.wantPrivate {
 					t.Fatalf("read has query %q, space %q, assistant-only %t, want milestone, %q, %t", params.Query, params.Space, includeAssistantOnly, space, tc.wantPrivate)
 				}
-				return nil
+				return []wire.MemoryEntriesResult{{Tagged: true}}
 			})
 			if _, err := NewWithSync(h, reader).Tool(ctx, "kb_search", []byte(`{"query":" milestone "}`)); err != nil {
 				t.Fatal(err)
@@ -637,6 +637,12 @@ func TestSemanticResultsPreserveLexicalStop(t *testing.T) {
 		{kbwire.SearchStopScanTruncated, kbwire.SearchCauseDeadline, true},
 	} {
 		out, err := c.formatSearchToolOutput(t.Context(), nil, "delivery", "", 0, 0, nil, false, false, false, true, tc.reason, tc.cause, match)
+		if tc.incomplete {
+			if out != "" || err == nil {
+				t.Fatalf("semantic hit masked failure: %q %v", out, err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -780,7 +786,7 @@ func TestRecallExactIdentifiersAndDirectEvidence(t *testing.T) {
 			}
 			rows = append(rows, row)
 		}
-		hits := c.searchRecall(t.Context(), h.e, tc.q, "", true)
+		hits, _ := c.searchRecall(t.Context(), h.e, tc.q, "", true)
 		facts := c.MainFacts(t.Context(), tc.q, nil)
 		if len(hits) != 3 || len(facts) != 3 || hits[0].Text != rows[0].Text || hits[1].Text != tc.wrong || hits[2].Text != tc.right || facts[0].Assistant("").Text != rows[0].Text || strings.Contains(facts[0].Assistant("").Text, "Inference from") {
 			t.Fatalf("query %q: hits=%v facts=%v", tc.q, hits, facts)
@@ -897,7 +903,7 @@ func TestMainFactsWeakRelevance(t *testing.T) {
 		rows = append(rows, wire.MemoryEntry{ID: fmt.Sprint(len(rows)), Text: text, Rank: 900 - len(rows), Layer: "fact", Status: "active", SourceRef: ref})
 	}
 	for _, q := range []string{"Which lens did we choose for the lunar telescope?", "之前给月球背面那台望远镜选了哪款镜头？"} { // i18n-ignore
-		if got := c.searchRecall(t.Context(), h.e, q, "", true); len(got) == 0 {
+		if got, _ := c.searchRecall(t.Context(), h.e, q, "", true); len(got) == 0 {
 			t.Error("explicit semantic search was gated")
 		}
 	}
@@ -1697,7 +1703,13 @@ func TestKBSearchStructuredMemoryInCodeExec(t *testing.T) {
 	tool := NewWithSync(h, reader)
 	t.Run("visible", func(t *testing.T) { check(t, tool, true) })
 	t.Run("unavailable", func(t *testing.T) {
-		check(t, NewWithSync(h, factRead{{Err: context.DeadlineExceeded}}), false)
+		tool := NewWithSync(h, factRead{{Err: context.DeadlineExceeded}})
+		for _, format := range []string{"structured", "text"} {
+			out, err := tool.Tool(ctx, "kb_search", []byte(fmt.Sprintf(`{"query":"warehouse","format":%q}`, format)))
+			if err == nil || out != "" {
+				t.Fatalf("timeout leaked %q %v", out, err)
+			}
+		}
 	})
 	if _, err := h.e.ApplyUser(kb.KindProject, "warehouse", kb.UserUpdate{SensitiveCategories: []string{"finance"}}); err != nil {
 		t.Fatal(err)

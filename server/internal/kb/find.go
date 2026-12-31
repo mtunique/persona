@@ -316,6 +316,9 @@ func (e *Engine) FindContextOutcome(ctx context.Context, query string, limit int
 			hitLines += len(out[i].Hits)
 		}
 		e.logSlowSearch(runStats, hitLines, hitLines, reason, cause)
+		if kbwire.SearchStopIsIncomplete(reason) {
+			out = nil
+		}
 	}()
 	stopped := func() bool {
 		if ctx.Err() == nil {
@@ -401,6 +404,7 @@ func (e *Engine) FindContextOutcome(ctx context.Context, query string, limit int
 		st := statFile(path)
 		runStats.noteStat()
 		if !st.ok {
+			runStats.noteInterrupted()
 			return
 		}
 		stats[i] = fileStat{path: path, mod: st.mod, size: st.size}
@@ -521,6 +525,9 @@ func (e *Engine) FindContextOutcome(ctx context.Context, query string, limit int
 			readStart := time.Now()
 			c, ok := e.find.textAtObserved(stats[i].path, gen, stats[i], runStats)
 			runStats.readDone(readStart, ok)
+			if !ok {
+				runStats.noteInterrupted()
+			}
 			if ok {
 				hits[n].found, hits[n].count = read(c, all[i].rel)
 			}

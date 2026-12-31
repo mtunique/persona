@@ -3,6 +3,7 @@ package kbtools
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 
 	"fmt"
 	"strings"
@@ -67,21 +68,35 @@ func guestPartition(ctx context.Context) string {
 	return id
 }
 
-func (c *Component) searchRecall(ctx context.Context, e *kb.Engine, query, kind string, messages bool) []assistantwire.KBSemanticMatch {
+// Disabled and denied sources are outside the requested search. A configured
+// source that failed cannot be represented as a successful empty response.
+type recallStatus uint8
+
+const (
+	recallFailed recallStatus = iota
+	recallTimeout
+	recallDenied
+	recallDisabled
+	recallComplete
+)
+
+func (s recallStatus) failed() bool { return s == recallFailed || s == recallTimeout }
+
+func (c *Component) searchRecall(ctx context.Context, e *kb.Engine, query, kind string, messages bool) ([]assistantwire.KBSemanticMatch, recallStatus) {
 	caller := kbrel.CallerFromContext(ctx)
 	guest := guestPartition(ctx)
 	if guest == "" && (c.host.OutwardReader(ctx) || !memoryPersonal(ctx) || caller != nil && (!caller.Known || caller.Guest || strings.HasPrefix(caller.Space, "guest-"))) {
-		return nil
+		return nil, recallDenied
 	}
 	reader, ok := c.memorySource.(memorySearchReader)
 	if !ok || !reader.PrimaryMemoryConfigured() {
-		return nil
+		return nil, recallDisabled
 	}
 	query = memoryapp.TurnEntityQuery(query)
 	query = strings.TrimSpace(query)
 	// Screen the original text: a quoted reply can carry credentials.
 	if !memoryQueryAllowed(query) {
-		return nil
+		return nil, recallDenied
 	}
 	// Search only the user's own words; an all-quote message keeps the original.
 	query = stripQuotedReply(query)
@@ -101,15 +116,28 @@ func (c *Component) searchRecall(ctx context.Context, e *kb.Engine, query, kind 
 		params.Projects = []string{project}
 	}
 	if readCtx.Err() != nil {
-		return nil
+		return nil, recallTimeout
 	}
 	bounds := extmgr.DefaultMemoryReadBounds()
 	bounds.TimeoutScope = extwire.MemoryTimeoutScopeSearch
 	bounds.MaxPages = 0
+	versioned, hasGeneration := reader.(interface{ MemorySourcesGeneration() uint64 })
+	var generation uint64
+	if hasGeneration {
+		generation = versioned.MemorySourcesGeneration()
+	}
 	reads := reader.PrimaryMemorySceneReads(readCtx, bounds, params, includeAssistantOnly)
+	for _, r := range reads {
+		if errors.Is(r.Err, context.DeadlineExceeded) {
+			return nil, recallTimeout
+		}
+	}
+	if readCtx.Err() != nil {
+		return nil, recallTimeout
+	}
 	merged, ok := mergePrimaryRecall(readCtx, reads, false)
 	if !ok {
-		return nil
+		return nil, recallFailed
 	}
 	if space == "main" {
 		space = ""
@@ -156,7 +184,13 @@ func (c *Component) searchRecall(ctx context.Context, e *kb.Engine, query, kind 
 		match := assistantwire.KBSemanticMatch{Engine: picked.MemoryExtension, ID: picked.ID, Text: picked.Text}
 		out = append(out, match)
 	}
-	return out
+	if readCtx.Err() != nil {
+		return nil, recallTimeout
+	}
+	if hasGeneration && versioned.MemorySourcesGeneration() != generation {
+		return nil, recallFailed
+	}
+	return out, recallComplete
 }
 
 func searchSourceMatches(ref, kind, space string, messages bool) bool {

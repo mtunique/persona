@@ -511,6 +511,8 @@ func kbSearchRPCStopError(reason, cause string) error {
 	switch reason {
 	case kbwire.SearchStopComplete, kbwire.SearchStopResultLimit:
 		return nil
+	case kbwire.SearchStopQueueFull:
+		return kb.ErrSearchBusy
 	case kbwire.SearchStopQueueTimeout:
 		return errKBSearchQueue
 	case kbwire.SearchStopScanTruncated, kbwire.SearchStopPartialResults:
@@ -525,6 +527,11 @@ func kbSearchRPCStopError(reason, cause string) error {
 	default:
 		return errKBSearchIncomplete
 	}
+}
+
+func retrySearchRPC(err error, reason, cause string) error {
+	data, _ := json.Marshal(map[string]any{"retryable": true, "stop_reason": reason, "stop_cause": cause})
+	return &rpc.Error{Code: assistantwire.CodeKBUnavailable, Message: err.Error(), Data: data}
 }
 
 func (c *Component) kbSearchRPC(ctx context.Context, search assistantwire.KBSearchParams) (*assistantwire.KBSearchResult, error) {
@@ -552,19 +559,16 @@ func (c *Component) kbSearchRPC(ctx context.Context, search assistantwire.KBSear
 			searchCtx = kb.WithBackgroundSearch(searchCtx)
 		}
 		hits, stopReason, stopCause, searchErr := e.SearchFilteredContextOutcome(searchCtx, search.Query, search.Messages == nil || *search.Messages, search.Limit, skipPath)
-		if rctx.Err() != nil {
-			return nil, kbRPCError(rctx.Err())
-		}
-		if searchErr != nil {
-			if stopReason == kbwire.SearchStopQueueTimeout {
-				return nil, kbRPCError(errKBSearchQueue)
-			}
-			return nil, kbRPCError(searchErr)
-		}
 		stopReason = kbwire.NormalizeSearchStop(stopReason)
 		stopCause = kbwire.NormalizeSearchCause(stopCause)
 		if stopErr := kbSearchRPCStopError(stopReason, stopCause); stopErr != nil {
-			return nil, kbRPCError(stopErr)
+			if errors.Is(stopErr, context.Canceled) {
+				stopErr = errKBSearchIncomplete
+			}
+			return nil, retrySearchRPC(stopErr, stopReason, stopCause)
+		}
+		if searchErr != nil || rctx.Err() != nil || kbSearchFailed(len(hits), stopReason) {
+			return nil, retrySearchRPC(errKBSearchIncomplete, kbwire.SearchStopIncomplete, kbwire.SearchCauseUnknown)
 		}
 		if hits == nil {
 			hits = []kb.Hit{}

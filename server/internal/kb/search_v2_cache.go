@@ -517,14 +517,8 @@ func (s *tieredScan) snapshot(messages bool, epoch uint64) (*v2Snapshot, []*dirE
 		p := &v2Parsed{raw: t.raw, stat: st}
 		files[j] = v2File{rel: d.rel, parsed: p}
 	})
-	// A deadline during I/O still leaves a bounded set of completed reads.
-	// Hand it back to this request only. Never tokenize or publish a partial view.
+	// A failed build must never publish a view or replay completed reads.
 	if s.stopped() {
-		for _, f := range files {
-			if p := f.parsed; p != nil {
-				s.spill[f.rel] = newFindText(p.stat, p.raw)
-			}
-		}
 		return nil, nil
 	}
 	// Reserve line storage in priority order before any parallel tokenization.
@@ -596,7 +590,7 @@ func (s *tieredScan) snapshot(messages bool, epoch uint64) (*v2Snapshot, []*dirE
 		kept = append(kept, f)
 	}
 	clear(files[len(kept):])
-	if ix.purgeEpoch.Load() != epoch {
+	if ix.purgeEpoch.Load() != epoch || s.stopped() || s.stats != nil && s.stats.interrupted.Load() {
 		return nil, nil
 	}
 	for _, x := range slots {

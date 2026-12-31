@@ -558,9 +558,9 @@ func (s *Component) routes() {
 			type kbSearchResultsResponse struct {
 				Results          []kb.Result `json:"results"`
 				MeetingNoMatched bool        `json:"meeting_no_matched,omitempty"`
-				Partial          bool        `json:"partial,omitempty"`
-				StopReason       string      `json:"stop_reason"`
-				StopCause        string      `json:"stop_cause,omitempty"`
+
+				StopReason string `json:"stop_reason"`
+				StopCause  string `json:"stop_cause,omitempty"`
 			}
 			filterMeetingNo := func(res []kb.Result) ([]kb.Result, bool) {
 				return filterKBMeetingNo(e, kind, r.URL.Query().Get("meeting_no"), res)
@@ -572,7 +572,8 @@ func (s *Component) routes() {
 				if stopCause != "" {
 					stopCause = kbwire.NormalizeSearchCause(stopCause)
 				}
-				if r.Context().Err() != nil {
+				if err := r.Context().Err(); err != nil {
+					writeKBSearchIncomplete(w, kbwire.SearchStopCanceled, kbwire.SearchCauseCanceled)
 					return
 				}
 				if searchErr != nil {
@@ -582,7 +583,7 @@ func (s *Component) routes() {
 				res, matched := filterMeetingNo(res)
 				// Judge only displayable results: a partial search whose hits were all removed by the meeting-number
 				// filter is still an interrupted zero and must not become a confident empty/non-match response.
-				if kbSearchInterruptedZero(len(res), stopReason) {
+				if kbSearchFailed(len(res), stopReason) {
 					writeKBSearchIncomplete(w, stopReason, stopCause)
 					return
 				}
@@ -591,7 +592,7 @@ func (s *Component) routes() {
 				}
 				apierr.WriteJSON(w, kbSearchResultsResponse{
 					Results: res, MeetingNoMatched: matched,
-					Partial:    kbwire.SearchStopIsIncomplete(stopReason),
+
 					StopReason: stopReason, StopCause: stopCause,
 				})
 				return
@@ -617,11 +618,12 @@ func (s *Component) routes() {
 			if stopCause != "" {
 				stopCause = kbwire.NormalizeSearchCause(stopCause)
 			}
-			if r.Context().Err() != nil {
+			if err := r.Context().Err(); err != nil {
+				writeKBSearchIncomplete(w, kbwire.SearchStopCanceled, kbwire.SearchCauseCanceled)
 				return
 			}
 			res, matched := filterMeetingNo(res)
-			if kbSearchInterruptedZero(len(res), stopReason) {
+			if kbSearchFailed(len(res), stopReason) {
 				writeKBSearchIncomplete(w, stopReason, stopCause)
 				return
 			}
@@ -630,7 +632,7 @@ func (s *Component) routes() {
 			}
 			apierr.WriteJSON(w, kbSearchResultsResponse{
 				Results: res, MeetingNoMatched: matched,
-				Partial:    kbwire.SearchStopIsIncomplete(stopReason),
+
 				StopReason: stopReason, StopCause: stopCause,
 			})
 			return
@@ -648,10 +650,11 @@ func (s *Component) routes() {
 		if stopCause != "" {
 			stopCause = kbwire.NormalizeSearchCause(stopCause)
 		}
-		if r.Context().Err() != nil {
+		if err := r.Context().Err(); err != nil {
+			writeKBSearchIncomplete(w, kbwire.SearchStopCanceled, kbwire.SearchCauseCanceled)
 			return
 		}
-		if searchErr != nil || kbSearchInterruptedZero(len(hits), stopReason) {
+		if searchErr != nil || kbSearchFailed(len(hits), stopReason) {
 			writeKBSearchIncomplete(w, stopReason, stopCause)
 			return
 		}
@@ -662,15 +665,10 @@ func (s *Component) routes() {
 		if stopCause != "" {
 			body["stop_cause"] = stopCause
 		}
-		if kbwire.SearchStopIsIncomplete(stopReason) {
-			body["partial"] = true
-		}
 		apierr.WriteJSON(w, body)
 	})
 }
 
-// kbSearchInterruptedZero reports whether an HTTP result list would otherwise look like a completed empty search.
-// Cancellation after the caller disconnected is handled before this; queue, scan and unknown stops are errors.
 // filterKBMeetingNo applies the optional recording meeting-number condition to already-ranked display results.
 // A conflicting linked recording is removed; when at least one matches, only matches are returned.
 func filterKBMeetingNo(e *kb.Engine, kind, rawWant string, res []kb.Result) ([]kb.Result, bool) {
@@ -697,12 +695,8 @@ func filterKBMeetingNo(e *kb.Engine, kind, rawWant string, res []kb.Result) ([]k
 	return unlinked, false
 }
 
-func kbSearchInterruptedZero(hits int, reason string) bool {
-	// Only a completed search may return a successful empty list. A partial outcome with no displayable result is
-	// still an interrupted zero, as is a result-limit anomaly or an empty/unknown reason. In particular, a meeting-
-	// number filter that removes every candidate after a capped search must become a retryable 503, not a confident
-	// "no match" response.
-	return hits == 0 && reason != kbwire.SearchStopComplete
+func kbSearchFailed(hits int, reason string) bool {
+	return kbwire.SearchStopIsIncomplete(reason) || hits == 0 && reason != kbwire.SearchStopComplete
 }
 
 // writeKBSearchIncomplete is a retryable read failure, not a successful empty array. The stop reason is a closed enum;
@@ -724,6 +718,8 @@ func writeKBSearchIncomplete(w http.ResponseWriter, reason, cause string) {
 	if reason == kbwire.SearchStopQueueTimeout {
 		message = i18n.Err("assistant-kb_tools.search_queue_timeout")
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "1")
 	body := apierr.CodeBody(w, http.StatusServiceUnavailable, "kb_search_incomplete", message)
 	body["retryable"] = true
 	body["stop_reason"] = reason
