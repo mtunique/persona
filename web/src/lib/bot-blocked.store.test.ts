@@ -12,7 +12,7 @@ import { answerCard } from "./card-answer";
 import { createBotChat, unconfirmedBotChat } from "./bot-chats";
 import { untilDelivered } from "./ops";
 import { entryReason, keepFailed, outboxEntry, outboxKey, retryOutboxEntry } from "./outbox";
-import { applyCompleteSessions, connect, getState, reset, setOutbox } from "./store";
+import { connect, getState, reset, setOutbox } from "./store";
 import type { AgentSession } from "./agents";
 import type { Interaction, Session } from "./types";
 
@@ -193,13 +193,53 @@ describe("a card that comes without a bot", () => {
   });
 });
 
-it("counts a waiting card of a blocked bot though the last row of its chat says that a rule hides it, as other cards are not", async () => {
-  const { directoryVisibleCards } = await import("./sessions");
-  const push = (interaction: object) => Socket.last.push({ type: "interaction", interaction });
-  // read just as the rule was set: the row is on its way out, and says that a rule is about its folder
-  applyCompleteSessions([chat("side", { hidden_by_directory: true }), chat("plain", { hidden_by_directory: true, bot: undefined })]);
-  push({ ...card, id: "ix 3", session_id: "plain", bot: undefined });
-  expect(directoryVisibleCards(getState().interactions).map((ix) => ix.id)).toEqual([]); // a rule that hides
-  push({ ...card, terminal_only: true, answer_in: "orca", bot: { ...bot, blocked: true } });
-  expect(directoryVisibleCards(getState().interactions).map((ix) => ix.id)).toEqual(["ix 1"]);
+// The rule that blocks a folder has the last row of its chat say `hidden_by_directory`, when it is read just as the rule is set.
+describe("which waiting cards are listed and counted", () => {
+  const push = (id: string, sid: string, over: object = {}) => Socket.last.push({ type: "interaction", interaction: { ...card, id, session_id: sid, bot: undefined, ...over } });
+  const blocked = { terminal_only: true, answer_in: "orca", bot: { ...bot, blocked: true } };
+  const listed = async () => (await import("./sessions")).directoryVisibleCards(getState().interactions).map((ix) => ix.id).sort();
+  /** The computer's chats as the hub has them now. */
+  const rows = (chats: Record<string, object>, mid = "m1") => Socket.last.push({ type: "sessions", machine_id: mid, sessions: Object.entries(chats).map(([sid, over]) => ({ ...chat(sid, { bot: undefined, ...over }), machine_id: mid })) });
+
+  beforeEach(() => Socket.last.push({ type: "interaction_resolved", id: card.id }));
+
+  it("has five of five when one of them is of a blocked bot, whichever comes first", async () => {
+    for (const sid of ["a", "b", "c", "d"]) push(`ix ${sid}`, sid);
+    push("ix side", "side", { bot });
+    expect(await listed()).toHaveLength(5);
+    rows({ side: { bot, hidden_by_directory: true } });
+    push("ix side", "side", blocked);
+    expect(await listed()).toHaveLength(5);
+    rows({ side: { bot, hidden_by_directory: true, last_text: "later" } });
+    expect(await listed()).toHaveLength(5);
+  });
+
+  it("leaves out what a rule hides, what the owner hid, and the copy of a card", async () => {
+    push("ix shown", "a");
+    push("ix rule", "b");
+    push("ix hidden", "c");
+    push("ix copy", "a", { mirror_of: "ix shown" });
+    rows({ a: {}, b: { hidden_by_directory: true }, c: { session_hidden: true } });
+    expect(await listed()).toEqual(["ix shown"]);
+  });
+
+  it("goes by the mark for that chat on its computer alone, never past what the owner hid, and has one of a card and its copy", async () => {
+    push("ix side", "side", blocked);
+    push("ix copy", "side", { ...blocked, mirror_of: "ix side" });
+    push("ix far", "side", { machine_id: "m2" });
+    for (const mid of ["m1", "m2"]) rows({ side: { bot, hidden_by_directory: true } }, mid);
+    expect(await listed()).toEqual(["ix side"]);
+    rows({ side: { bot, hidden_by_directory: true, session_hidden: true } });
+    expect(await listed()).toEqual([]);
+  });
+
+  it("goes by the row again once the block is over", async () => {
+    push("ix side", "side", blocked);
+    rows({ side: { bot, hidden_by_directory: true } });
+    expect(await listed()).toEqual(["ix side"]);
+    push("ix side", "side", { bot }); // a rule that hides is left
+    expect(await listed()).toEqual([]);
+    rows({ side: { bot } });
+    expect(await listed()).toEqual(["ix side"]);
+  });
 });
