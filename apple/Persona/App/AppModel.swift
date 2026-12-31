@@ -2705,7 +2705,8 @@ final class AppModel {
             larkChanged(conversations, settingsChanged: settingsChanged, account: account.flatMap { Int($0) }, source: source, isHub: isHub, group: group)
         case .agents(let ids):
             if isHub { PersonalAgentSync.shared.received(ids) }
-            botBlocks.rowsChanged(ids, group: group)
+            // The page of another hub's bot has nobody to read its row (`BotChatWatcher`).
+            botBlocks.rowsChanged(ids, group: group, open: isHub ? [] : subscribed)
         case .agentsPrefs:
             if isHub { PersonalAgentSync.shared.receivedPrefs() }
         case .inbox:
@@ -3055,7 +3056,7 @@ final class AppModel {
         case .interaction: "interaction"
         case .interactionResolved, .interactionResolvedOccurrence: "interaction_resolved"
         case .interactionReanswered: "interaction_reanswered"
-        case .botBlocked: "session_error"
+        case .botBlocked: BotBlocked.code
         case .toolCall: "tool_call"
         case .hookEvent: "hook"
         case .revs: "revs"

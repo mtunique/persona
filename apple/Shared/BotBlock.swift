@@ -7,7 +7,7 @@ import os
 // nothing of it.
 
 nonisolated enum BotBlocked {
-    /// The hub's refusal, HTTP 403 or a `session_error` frame. It is about that request alone: what became of an earlier try
+    /// The hub's refusal, HTTP 403 or the `error` frame of a chat's subscription. It is about that request alone: what became of an earlier try
     /// with the same id it does not say.
     static let code = "bot_blocked"
     static var words: String { String(localized: "Handle it in Orca") }

@@ -44,7 +44,7 @@ nonisolated enum ServerEvent: Sendable {
     /// Claude's current status line; nil clears it on recovery, turn end or unwatch.
     case live(SessionKey, SessionLive?)
     case interaction(Interaction)
-    /// The hub refuses a chat's subscription, or ends one that is open: its bot is blocked (`BotBlocked`).
+    /// The hub refuses a chat's subscription: its bot is blocked (`BotBlocked`). One that was open just gets nothing more.
     case botBlocked(SessionKey)
     /// assistant: what the assistant answered and why, when it answered the question for the user (#544).
     case interactionResolved(String, assistant: AssistantAnswer?)
@@ -416,11 +416,9 @@ nonisolated enum ServerEvent: Sendable {
             return .hookEvent(key, event: e.event ?? "", message: e.message, lastText: e.lastAssistantMessage)
         case "error":
             let frame = try? JSON.decoder.decode(ErrorCodeFrame.self, from: data)
+            if let key, frame?.code?.string == BotBlocked.code { return .botBlocked(key) }
             return .error(key, e.error ?? frame?.error?.string ?? String(localized: "Unknown error"),
                           code: frame?.code?.string, reason: frame?.reason?.string ?? e.reason?.string)
-        case "session_error":
-            guard let key, (try? JSON.decoder.decode(ErrorCodeFrame.self, from: data))?.code?.string == BotBlocked.code else { return nil }
-            return .botBlocked(key)
         case "revs":
             guard let m = e.machineID, let revs = e.revs else { return nil }
             return .revs(machineID: m, revs)

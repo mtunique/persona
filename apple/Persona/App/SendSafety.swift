@@ -322,6 +322,7 @@ extension AppModel {
             if !unknown { markRefused(key, msg.id, code: BotBlocked.code) }
             changeSending(key, msg.id) { $0.stopForBlockedBot(unknown: unknown) }
             botBlocks.refuse(.chat(key))
+            if unknown { Task { await askAboutFailed(key, msg.id) } } // the hub may know by now that the first arrived
             toast = Toast(unknown ? Self.mayHaveArrived : BotBlocked.words, style: .error)
             return .failed
         } catch let e as APIError where e.code == "dialog_open" {

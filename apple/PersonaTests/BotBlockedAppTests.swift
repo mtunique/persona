@@ -127,6 +127,25 @@ struct BotBlockedAppTests {
         #expect(hub.sent("POST", path).count == 1)
     }
 
+    /// A hub that started again while the bot is blocked does not put its card up again. An answer that was out then, refused
+    /// or lost, does not bring the card back over the list that has not got it, and nothing says it was answered.
+    @Test(arguments: [true, false]) func aCardTheHubNoLongerHasDoesNotComeBack(refused: Bool) async throws {
+        let hub = FakeHub()
+        let model = try model(hub)
+        hub.on("POST", "/api/v1/interactions/ix_1/resolve") { _ in
+            model.replaceInteractions("", [], askedAt: .now) // the list after the restart
+            throw refused ? Self.refusal() : APIError(status: 500, message: "x")
+        }
+        model.replaceInteractions("", [card()], askedAt: .now)
+        await model.resolve(card(), Resolution(answers: ["Which color?": "Blue"]))
+        #expect(model.pendingInteractions.isEmpty)
+        #expect(model.delegatedAnswers.isEmpty)
+        model.replaceInteractions("", [], askedAt: .now) // nor after the block
+        #expect(model.pendingInteractions.isEmpty)
+        model.replaceInteractions("", [card()], askedAt: .now) // the hub has it after all
+        #expect(model.pendingInteractions.count == 1)
+    }
+
     @Test func aBlockedBotsCardsAndRowsSayNothingAndAreReadAnewAfterwards() async throws {
         let hub = FakeHub()
         let cards = try JSON.encoder.encode(["interactions": [card()]])
@@ -163,6 +182,95 @@ struct BotBlockedAppTests {
         #expect(model.isSubscribed(key))
     }
 
+    // MARK: On a live socket
+
+    /// The app connected to `hub` with the bot's chat in its list, and the page of the chat open.
+    private func connected(_ hub: FakeHub, page: UUID) async throws -> (AppModel, SyncSocket) {
+        let model = AppModel(stateFolder: folder), socket = SyncSocket()
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { socket })
+        LiveConnection.makeLocal = nil
+        model.connectOnly(.demo)
+        try await until { socket.deliver != nil }
+        socket.send(.object(["type": .string("hello"), "server_version": .string("test"), "resumed": .bool(false),
+                             "features": .array(SyncHub.features.map { .string($0) })]))
+        socket.send(sessions([.object(["machine_id": .string("m"), "session_id": .string(key.sessionID), "title": .string("Private plan"), "cwd": .string("/tmp/p"),
+                                       "status": .string("idle"), "state": .string("idle"), "rev": .number(1),
+                                       "bot": .object(["id": .string("b-1"), "name": .string("Helper"), "home": .bool(true)])])]))
+        try await until { model.session(key) != nil && model.socket("")?.takesWrites == true }
+        try #require(model.session(key) != nil)
+        model.subscribe(key, by: page)
+        return (model, socket)
+    }
+
+    private func sessions(_ rows: [JSONValue]) -> JSONValue {
+        .object(["type": .string("sessions"), "machine_id": .string("m"), "sessions": .array(rows)])
+    }
+
+    private func finish(_ model: AppModel) {
+        model.outboxRetry.values.forEach { $0.cancel() }
+        for link in model.links { link.live.disconnect() }
+    }
+
+    private func until(_ done: () -> Bool) async throws {
+        for _ in 0 ..< 400 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// The frame a failed backlog has always had, now with the hub's code. Any other error leaves the chat as it was.
+    @Test func aSubscriptionRefusedForTheBlockShutsItsChat() async throws {
+        let (model, socket) = try await connected(FakeHub(), page: UUID())
+        defer { finish(model) }
+        func frame(_ code: String) -> JSONValue {
+            .object(["type": .string("error"), "machine_id": .string("m"), "session_id": .string(key.sessionID), "backlog": .bool(true), "incomplete": .bool(true),
+                     "code": .string(code), "retryable": .bool(false), "delivered": .string("none"), "error": .string("x")])
+        }
+        model.setDraft("Book the table", for: key)
+        socket.send(frame("forbidden"))
+        socket.send(sessions([])) // seen once this has landed
+        try await until { model.latest(key) == nil }
+        #expect(!model.botBlocks.shuts(chat: key))
+        socket.send(frame(BotBlocked.code))
+        try await until { model.botBlocks.shuts(chat: key) }
+        #expect(model.botBlocks.shuts(chat: key))
+        #expect(!model.isSubscribed(key))
+        #expect(model.unsentWords(key).map(\.text) == ["Book the table"])
+    }
+
+    /// A subscription that is open gets no frame: the chat leaves the list and the hub falls silent. The bot's row says why.
+    @Test func anOpenPageThatFallsSilentIsShutByTheBotsRowAlone() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/agents/sessions", json: #"{"revision":"r1","sessions":[{"id":"bot_orca-example:one","source":"bot_orca-example","provider":"bot","sessionKey":"one","title":"Helper","#
+            + #""canSend":false,"unreadCount":0,"rankTimeMs":1,"bot":{"botId":"b-1","machineId":"m","status":"idle","blocked":true}}]}"#)
+        let (model, socket) = try await connected(hub, page: UUID())
+        defer { finish(model) }
+        socket.send(sessions([]))
+        try await until { model.latest(key) == nil }
+        #expect(!model.botBlocks.shuts(chat: key))
+        let bot = try #require(model.botBlocks.bot(of: key, model.session(key))) // as the page follows it
+        await BotDirectory().read(bot, api: try #require(model.api("")))
+        #expect(model.botBlocks.shuts(chat: key))
+        #expect(!model.isSubscribed(key))
+    }
+
+    /// The hub learned after all that a message arrived whose request had no answer: it goes, and is not sent again.
+    @Test func aMessageTheHubHasAfterAllGoes() async throws {
+        let hub = FakeHub(), tried = waiting("Book the table", dispatched: true), new = waiting("And ask about parking", dispatched: false)
+        hub.on("GET", "/api/v1/ops/\(tried.id.uuidString.lowercased())", json: #"{"state":"unknown"}"#)
+        hub.on("POST", messages, json: #"{"ok":true}"#)
+        let (model, _) = try await connected(hub, page: UUID())
+        defer { finish(model) }
+        model.chat(key).pending = [tried, new]
+        model.stopOutbox(key)
+        try await until { !hub.sent("GET", "/api/v1/ops/\(tried.id.uuidString.lowercased())").isEmpty }
+        #expect(model.chat(key).pending.map(\.id) == [tried.id, new.id]) // not known yet: it stays, uncertain
+        #expect(model.chat(key).pending.first?.mayHaveArrived == true)
+        try bot(model, blocked: true)
+        hub.on("GET", "/api/v1/ops/\(tried.id.uuidString.lowercased())", json: #"{"state":"done"}"#)
+        model.askAboutFailed() // as after each catch-up
+        try await until { model.chat(key).pending.count == 1 }
+        #expect(model.chat(key).pending.map(\.id) == [new.id])
+        #expect(hub.sent("POST", messages).isEmpty)
+    }
+
     /// Off the page: a 403 for a blocked bot is no lost pairing, and the words of a notification's Reply are kept.
     @Test func awayFromThePageItSaysOrcaAndKeepsTheWords() throws {
         #expect(IntentFailure.sentence(for: Self.refusal()) == BotBlocked.words)
@@ -185,12 +293,13 @@ struct BotBlockedAppTests {
         #expect(!BotHomeChats.omits(row, botsShown: false, listedChats: []))
     }
 
-    @Test func onlyTheHubsCodeEndsASubscription() throws {
+    @Test func aRefusedSubscriptionIsReadByItsCode() throws {
         func event(_ code: String) -> ServerEvent? {
-            ServerEvent.decode(Data(#"{"type":"session_error","machine_id":"m","session_id":"s","code":"\#(code)","error":"x","retryable":false}"#.utf8))
+            ServerEvent.decode(Data(#"{"type":"error","machine_id":"m","session_id":"s","backlog":true,"incomplete":true,"code":"\#(code)","retryable":false,"delivered":"none","error":"x"}"#.utf8))
         }
         guard case .botBlocked(let key)? = event("bot_blocked")?.stamped("work") else { Issue.record("not read"); return }
         #expect(key == SessionKey(group: "work", machineID: "m", sessionID: "s"))
-        #expect(event("forbidden") == nil)
+        guard case .error(let other, _, let code, _)? = event("forbidden") else { Issue.record("read as a block"); return }
+        #expect(other == SessionKey(machineID: "m", sessionID: "s") && code == "forbidden") // an error as any other
     }
 }

@@ -106,6 +106,9 @@ nonisolated struct BotWord: Hashable, Sendable {
         card.isWithheld || shuts(chat: card.sessionKey) || address(of: card).map(bots.contains) == true
     }
     func owner(of key: SessionKey) -> BotAddress? { owners[key] }
+    /// Whose chat an open page is on, also once its session has left the lists: that says nothing of a block, and only the
+    /// bot's row can, for a subscription that is open just falls silent.
+    func bot(of key: SessionKey, _ session: Session?) -> BotAddress? { BotAddress(session) ?? owners[key] }
 
     // MARK: What the hub says
 
@@ -188,9 +191,9 @@ nonisolated struct BotWord: Hashable, Sendable {
         }
     }
 
-    /// The Bots rows named by `ids` changed; none named is all of them.
-    func rowsChanged(_ ids: [String], group: String) {
-        let waiting = subjects.compactMap { if case .chat(let key) = $0 { owners[key] } else { nil } }
+    /// The Bots rows named by `ids` changed; none named is all of them. `open`: chats with a page that nothing else follows.
+    func rowsChanged(_ ids: [String], group: String, open: [SessionKey] = []) {
+        let waiting = subjects.compactMap { if case .chat(let key) = $0 { owners[key] } else { nil } } + open.compactMap { owners[$0] }
         let named = bots.union(waiting).first { bot in
             bot.group == group && (ids.isEmpty || rowOf[bot].map { ids.contains($0.rawValue) } != false)
         }

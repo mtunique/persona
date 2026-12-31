@@ -185,7 +185,11 @@ extension AppModel {
     /// and after each catch-up: the hub could not be asked, or was still at it.
     func askAboutFailed() {
         for (key, store) in chats where isLive(key.group) {
-            for message in store.pending where message.state == .failed && message.wordsSeen == true { Task { await askAboutFailed(key, message.id) } }
+            // The chat of a blocked bot is not read, so no copy comes: the hub's receipt alone tells of a message there.
+            let shut = botBlocks.shuts(chat: key)
+            for message in store.pending where message.state == .failed && (message.wordsSeen == true || shut && message.mayHaveArrived == true) {
+                Task { await askAboutFailed(key, message.id) }
+            }
         }
     }
 

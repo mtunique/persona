@@ -135,6 +135,46 @@ import PersonaWire
         #expect(!byCard.shuts(try card("ix3", chat: "third", blocked: false, bot: "b-2")))
     }
 
+    /// A subscription that is open just falls silent when the bot is blocked: its page learns it from the bot's row, which it
+    /// has to go on following once the chat has left the lists. That a chat is gone says nothing.
+    @Test func anOpenPageStillKnowsItsBotOnceTheChatIsGone() async throws {
+        let blocks = store()
+        let row = try session("home", bot: ["id": "b-1", "name": "Helper", "home": true])
+        blocks.hear(sessions: [row], group: "")
+        #expect(blocks.bot(of: chat("home"), row) == (try bot()))
+        blocks.hear(sessions: [], group: "") // the list without it
+        #expect(!blocks.shuts(chat: chat("home")))
+        #expect(blocks.bot(of: chat("home"), nil) == (try bot()))
+        #expect(blocks.bot(of: chat("ordinary"), nil) == nil)
+        var reads = 0
+        blocks.read = { _ in reads += 1; return true }
+        blocks.rowsChanged([], group: "")
+        blocks.rowsChanged(["bot_orca-example:one"], group: "work", open: [chat("home")])
+        for _ in 0 ..< 20 { await Task.yield() }
+        #expect(reads == 0) // nobody waits for a word on it
+        blocks.rowsChanged(["bot_orca-example:one"], group: "", open: [chat("home"), chat("ordinary")])
+        for _ in 0 ..< 20 { await Task.yield() }
+        #expect(reads == 1)
+        #expect(!blocks.shuts(chat: chat("home"))) // a read that says nothing of a block shuts nothing
+        hear(try self.row(bot: ["botId": "b-1", "blocked": true]), by: blocks)
+        #expect(blocks.shuts(chat: chat("home")))
+    }
+
+    /// The rows say it as their answer comes, whatever becomes of the counts read after them.
+    @Test func aRowIsHeardThoughTheCountsFail() async throws {
+        let blocks = store()
+        blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"])], group: "")
+        var api = APIClient(config: ServerConfig(url: URL(string: "http://127.0.0.1:9")!, token: "t"))
+        api.bots = blocks
+        api.transport = { request in
+            if request.query["counts"] != nil || request.path != "/api/v1/agents/sessions" { throw APIError(status: 502, message: "x") }
+            return Data(#"{"revision":"r1","hasMore":false,"sessions":[{"id":"bot_orca-example:one","source":"bot_orca-example","provider":"bot","sessionKey":"one","title":"Helper","canSend":false,"unreadCount":0,"rankTimeMs":1,"bot":{"botId":"b-1","machineId":"m1","status":"idle","blocked":true}}]}"#.utf8)
+        }
+        let defaults = try #require(UserDefaults(suiteName: folder.lastPathComponent))
+        await PersonalAgentListModel().load(api, query: SessionListQuery(provider: "bot"), prefs: PersonalAgentPrefsStore(defaults: defaults))
+        #expect(blocks.shuts(chat: chat("home")))
+    }
+
     // MARK: Opening again
 
     @Test func aLiftedBotsChatsOpenOnceTheHubHasThem() async throws {

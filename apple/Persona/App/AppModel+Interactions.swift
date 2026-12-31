@@ -468,7 +468,7 @@ extension AppModel {
                 return
             }
             interactionStore.answerAttempts.finish(ix.uid, op: op)
-            putBack(ix, occurrence: attemptOccurrence)
+            putBack(ix, occurrence: attemptOccurrence, since: startedAt)
             Haptics.attention()
             toast = Toast(String(localized: "The dialog in the terminal changed, so no keys were pressed. Check the new one and answer again."), style: .error)
         } catch where BotBlocked.refused(error) {
@@ -482,7 +482,7 @@ extension AppModel {
                 interactionStore.answerAttempts.finish(ix.uid, op: op)
             }
             botBlocks.refuse(.chat(ix.sessionKey))
-            putBack(ix, occurrence: attemptOccurrence)
+            putBack(ix, occurrence: attemptOccurrence, since: startedAt)
             toast = Toast(unknown ? Self.mayHaveArrived : BotBlocked.words, style: .error)
         } catch let e as APIError where e.status == 409 && (e.code == AnswerDelivery.unconfirmed.rawValue || e.code == "answer_unconfirmed") {
             guard awaitingDelivery(.unconfirmed) else { return }
@@ -511,17 +511,22 @@ extension AppModel {
                 Haptics.error()
             } else {
                 interactionStore.answerAttempts.finish(ix.uid, op: op)
-                putBack(ix, occurrence: attemptOccurrence)
+                putBack(ix, occurrence: attemptOccurrence, since: startedAt)
                 show(error)
             }
         }
     }
 
-    private func putBack(_ ix: Interaction, occurrence attemptOccurrence: String? = nil) {
+    /// `since`: when the answer left.
+    private func putBack(_ ix: Interaction, occurrence attemptOccurrence: String? = nil, since: Date = .distantFuture) {
         guard interactionStore.answering.putsBack(ix.uid, occurrence: attemptOccurrence),
               !interactionStore.hasLaterOccurrence(ix) else { return }
         if interactionStore.endedInteractionIDs.contains(ix.uid), interactionStore.occurrence(ix).date != nil { return }
         interactionStore.forgetEndedInteraction(ix)
+        // A bot's card that a list asked for since has not got is over, answered or not: a hub that starts again while the
+        // bot is blocked does not put it up again (#50237).
+        if ix.bot != nil, interactionStore.interactions[ix.uid] == nil, interactionStore.answering.told(ix.uid) == nil,
+           (interactionStore.interactionsListedAt[ix.group] ?? .distantPast) > since { return }
         var back = ix
         // The name the hub gave the card meanwhile stands: it may have taken a title back (#50596).
         if let now = interactionStore.interactions[ix.uid] ?? interactionStore.answering.told(ix.uid) {

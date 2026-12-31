@@ -68,13 +68,15 @@ extension AppModel {
     /// Stops what waits here for a blocked bot's chat. It stays, for the user to send, copy or delete (`stopForBlockedBot`).
     func stopOutbox(_ key: SessionKey) {
         guard let store = existingChat(key) else { return }
-        var stopped = false
+        var stopped: [PendingMessage] = []
         for i in store.pending.indices where store.pending[i].state == .waiting {
             store.pending[i].stopForBlockedBot()
             store.settleSendFeedback(store.pending[i].id, state: .failed)
-            stopped = true
+            stopped.append(store.pending[i])
         }
-        if stopped { saveSent() }
+        guard !stopped.isEmpty else { return }
+        saveSent()
+        for message in stopped where message.mayHaveArrived == true { Task { await askAboutFailed(key, message.id) } }
     }
 
     /// Words written away from the chat's page (a notification's Reply) that its blocked bot did not get: they stay as its draft.

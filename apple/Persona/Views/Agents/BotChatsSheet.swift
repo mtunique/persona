@@ -27,7 +27,7 @@ struct BotChatWatcher: View {
 
     var body: some View {
         let session = model.session(key)
-        let bot = BotAddress(session)
+        let bot = model.botBlocks.bot(of: key, session)
         Color.clear
             .accessibilityHidden(true)
             .tabActiveTask(id: bot) {

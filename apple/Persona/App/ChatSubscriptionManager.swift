@@ -443,6 +443,7 @@ final class ChatSubscriptionManager {
                 #endif
                 return
             }
+            model.botBlocks.hear(sessions: [full], group: key.group)
             if full.unlisted {
                 if retainedSessionKeys.contains(key) { dropRetainedSessionRow(key, in: model) }
                 if isSubscribed(key) || model.openChat == key || model.visibleSession == key || model.currentStore == key {
@@ -451,7 +452,6 @@ final class ChatSubscriptionManager {
                 return
             }
             guard model.keepingUndeletedConversations([full]).first != nil else { return }
-            model.botBlocks.hear(sessions: [full], group: key.group)
             clearMissingSessionDetail(key)
             if full.isArchivedAgent {
                 holdArchivedAgent(full, in: model)
