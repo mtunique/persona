@@ -697,8 +697,8 @@ func listNode(tb testing.TB) (*Node, *runtimeConn) {
 	n, _ := testNode(tb)
 	n.runtimes = newRuntimeRegistry()
 	testConfigDirs(n, nil)
-	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
-	n.modes = map[string]sessionModes{}
+	n.transcriptMetaCache.ClearMetaAndScans()
+	resetSettingsBook(n)
 	return n, n.runtimes.add(nil)
 }
 

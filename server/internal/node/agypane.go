@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"bytes"
 	"cmp"
 	"context"
@@ -20,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -287,24 +290,24 @@ func agyHistoryPageWithRoot(h agyHistory, root *os.Root, p agyPageParams, id str
 // USER_INPUT records written after this send.
 func (n *Node) agyEchoBase(id, pane string) echoAfter {
 	base := agy.PaneResolveEchoBase(n.paneFSMDeps(), id, pane)
-	return echoAfter{seq: base.Seq, in: echoInTranscript, history: base.History}
+	return echoAfter{seq: base.Seq, in: transcriptindex.EchoInTranscript, history: base.History}
 }
 
 // agyEchoItems matches expected sends against a real agy pane transcript (never placeholder agyNotice items) and
 // tags matched lines with their client_msg_id and message source.
 func (n *Node) agyEchoItems(id string, items []proto.Item) []proto.Item {
-	if !n.echoes.known(id) || len(items) == 0 {
+	if !n.echoes.Known(id) || len(items) == 0 {
 		return items
 	}
-	if from, ok := n.echoes.waitingFrom(id, echoInTranscript); ok {
+	if from, ok := n.echoes.WaitingFrom(id, transcriptindex.EchoInTranscript); ok {
 		start := agyAfter(items, from)
 		if start < len(items) {
-			for _, r := range n.echoes.match(id, echoInTranscript, items[start:]) {
+			for _, r := range n.echoes.Match(id, transcriptindex.EchoInTranscript, items[start:]) {
 				n.notifyEcho(r)
 			}
 		}
 	}
-	return n.echoes.tag(id, echoInTranscript, items)
+	return n.echoes.Tag(id, transcriptindex.EchoInTranscript, items)
 }
 
 func (n *Node) agySubagentCall(ctx context.Context, method, id string, raw json.RawMessage) (any, error, bool) {
@@ -320,7 +323,7 @@ func (n *Node) agySubagentCall(ctx context.Context, method, id string, raw json.
 	} else {
 		if method == "session.unwatch" {
 			n.mu.Lock()
-			w := n.watches[id]
+			w := n.watchBook.ActiveValue(id)
 			isAgyWatch := w != nil && w.agy != nil
 			n.mu.Unlock()
 			if isAgyWatch {
@@ -395,15 +398,15 @@ func (n *Node) agyPaneSessionInfo(id, pane string) map[string]any {
 			info["title"] = a.Title
 		}
 	}
-	if st, ok := n.state.get(id); ok {
-		if st.Launcher != "" {
-			info["launcher"] = st.Launcher
+	if st, ok := n.state.Get(id); ok {
+		if st.Launcher() != "" {
+			info["launcher"] = st.Launcher()
 		}
-		if st.Model != "" {
-			info["model"] = st.Model
+		if st.Model() != "" {
+			info["model"] = st.Model()
 		}
-		if st.AppMode != "" {
-			info["permission_mode"] = st.AppMode
+		if st.AppMode() != "" {
+			info["permission_mode"] = st.AppMode()
 		}
 	}
 	if conversation := n.agyConversation(id, pane); conversation != "" {
@@ -474,13 +477,13 @@ func (n *Node) agyPaneSessionInfo(id, pane string) map[string]any {
 		delete(info, "effort")
 	}
 	n.mu.Lock()
-	m, ok := n.modes[id]
+	m, ok := n.settings.View(id)
 	n.mu.Unlock()
 	if ok {
-		if m.Mode != "" {
-			info["permission_mode"] = m.Mode
+		if m.Mode() != "" {
+			info["permission_mode"] = m.Mode()
 		}
-		if e := agyShownEffort(m, shown, fromTranscript); e != "" {
+		if e := agy.SwitchOrchShownEffort(m.Agy(), shown, fromTranscript, pendingModelTTL); e != "" {
 			info["effort"] = e
 		}
 	}
@@ -494,16 +497,15 @@ func (n *Node) agyPaneSessionInfo(id, pane string) map[string]any {
 
 func (n *Node) watchAgy(parent context.Context, id, pane, fixedConv string, since int, clientHistory string) {
 	n.mu.Lock()
-	if cur := n.watches[id]; cur != nil {
+	if cur := n.watchBook.ActiveValue(id); cur != nil {
 		n.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(parent)
 	w := &watch{cancel: cancel, ctx: ctx, parent: parent, id: id, agy: &agyWatch{pane: pane, fixedConv: fixedConv, clientHistory: clientHistory, since: since}}
 	w.poll = func() { n.pollAgyPane(w) }
-	n.watches[id] = w
-	if !n.pumping {
-		n.pumping = true
+	n.watchBook.SetActive(id, w)
+	if n.watchBook.StartPump() {
 		go n.watchPump()
 	}
 	n.mu.Unlock()
@@ -560,9 +562,9 @@ func (c agyCLI) live(r *listedPane) liveRow {
 	return row
 }
 
-func (agyCLI) restored(s *proto.Session, st sessionState) {
-	if strings.HasPrefix(st.Launcher, agyProfilePrefix) {
-		s.SetQuotaScope(proto.AgyAccountScope(st.Launcher, ""))
+func (agyCLI) restored(s *proto.Session, st record.View) {
+	if strings.HasPrefix(st.Launcher(), agyProfilePrefix) {
+		s.SetQuotaScope(proto.AgyAccountScope(st.Launcher(), ""))
 	}
 }
 

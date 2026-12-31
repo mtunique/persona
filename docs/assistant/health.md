@@ -75,8 +75,9 @@ See [App Intents](../apple/intents.md) for the action and receipt behavior.
 
 ## Ongoing Health conversation
 
-In Web Settings › Labs, **Ongoing Health conversation** is off until you turn it on. It is
-for people who want Tell Health and automatic workout reports in one place over time.
+Open Health and use **Ongoing health conversation** in its **Settings** section to keep Tell Health
+and automatic workout reports in one place over time. The first visit imports the former choice
+for existing users. The default on the Stable channel is off.
 The setting applies to the default assistant, so Tell Health and workout reports from any
 device go to the same Health conversation. Web also opens that conversation when you enter
 Health. A conversation link, the history picker, and **New Chat** still open the chat or
@@ -290,6 +291,10 @@ The Health extension keeps the sentences and their order; the manager chooses th
 out the manager records the sentence's key and its chat in its send ledger, so a lost answer, a changed training chat or
 a restart never sends a sentence twice. When it cannot tell whether a sentence went out, it is only looked up again.
 Only a definite refusal, including a deleted chat, permits a new Health chat.
+
+Delivery is not execution. When the node reports the turn that ran the sentence ended, the manager sends the extension
+its execution receipt (the turn and conversation); a sentence that was only accepted stays delivered. Repeated receipts
+are idempotent and never move a received sentence to executed.
 
 The day uses the owner's time zone. Sentences use receipt time; reports use workout start time. A workout begun
 at 23:30 and reported at 00:40 continues the previous day's chat unless a sentence after midnight has already opened
@@ -778,7 +783,7 @@ The legacy built-in Web Health module (`modules/health/Health.tsx`) and its brow
   - When `module.health` is advertised, `Space` opens the writable Health home with a composer, recent Health conversations, and default categories. Sending the first message calls `POST /assistant/conversations?space=health` with `space: "health"` and navigates to `/tracks/health/<id>`. `/health/<id>` and `/tracks/health/<id>` open the writable `ChatView`; both aliases preserve a message link's `?at=`, and history and **New chat** return to `/tracks/health/new`.
   - When `module.health` is not advertised, the same `/health…` and `/tracks/health…` addresses open the permanent Core read-only archive in `Space` (`HealthReadOnlyData` / `web/src/pages/HealthReadOnlyPanel.tsx` for stored checkup reports and Health memory, and `ReadOnlyChatView` for stored transcripts).
 - **Live flag and stale switch**: the entry, space and route subscribe to the hub hello and the selected manager's module list, so changing `module.health` switches the UI without a reload. The retired Web module's browser switch `persona.modules.off` is not read for Health; a leftover value cannot lock the space read-only.
-- **Labs**: in Web Settings › Labs, **Ongoing Health conversation** (`web/src/lib/labs-health-main-chat.ts`) is gated on `module.health` (see "Ongoing Health conversation" above). Health chats stay out of the main chat's history list.
+- **Chat history**: Health chats stay out of the main chat's history list.
 
 
 Verification image removed; see the associated PR.

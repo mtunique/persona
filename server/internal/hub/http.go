@@ -726,8 +726,8 @@ func (h *Hub) formatHTTPItems(r *http.Request, rows []proto.Item) []proto.Item {
 	return transcripttext.ClientItems(lang, h.requestDraws(r), transcripttext.Items(lang, h.toldTo(r).Items(h.withInjected(rows))))
 }
 
-// markSettledReplyPlaceholders asks the owning manager's existing feed for the recovery notice. The manager remains
-// the source of the recovery state; the hub only changes the client projection after recovery has settled.
+// markSettledReplyPlaceholders asks the owning manager's feed for the recovery notice while no kept answer holds
+// (transcripttext.Notices). The manager stays the source of recovery; the hub only changes the client projection.
 func (h *Hub) markSettledReplyPlaceholders(ctx context.Context, m *Machine, sid string, rows []proto.Item) []proto.Item {
 	if m == nil || sid == "" || len(rows) == 0 {
 		return rows
@@ -736,11 +736,9 @@ func (h *Hub) markSettledReplyPlaceholders(ctx context.Context, m *Machine, sid 
 	if !listed || !m.isAssistant(row) {
 		return rows
 	}
-	owner := h.sessionOwner(m.cfg.ID, sid)
-	call := transcripttext.Caller(h.managerCaller(owner))
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return transcripttext.MarkPage(callCtx, m.cfg.ID, sid, rows, m.call, call)
+	return h.assistant.replyNotices.MarkPage(callCtx, m.cfg.ID, sid, rows, m.call, transcripttext.Caller(h.managerCaller(h.sessionOwner(m.cfg.ID, sid))))
 }
 
 // refreshSettledReplyProjection publishes only the changed item after the manager's missing-reply notice settles a
@@ -1810,6 +1808,7 @@ type client struct {
 	traffic        trafficAttribution   // inferred once from the upgrade; hello may refine platform
 	indexedSubs    map[[2]string]uint64 // subscription generation under Hub.mu
 	subs           map[[2]string]bool
+	subWG          sessioncache.BacklogWorkers
 	termSubs       map[[3]string]bool       // canonical machine, session, requested machine; independent of stream retries
 	fsw            map[[3]string]fsWatchReq // {machine id, cwd, asked id} -> the folders this browser has open there (fswatch.go)
 	phone          bool
@@ -2489,6 +2488,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		for _, manager := range c.extTerm.Managers() {
 			_ = h.notifyBus(manager, extwire.EventExtTerminalConnectionGone, h.uiPrincipal(c))
 		}
+		c.subWG.Wait()
 	}()
 
 	// Track registration too: shutdown must not miss a newly hijacked connection.
@@ -2721,10 +2721,9 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		h.sendLiveText(c, m.cfg.ID, msg.SessionID)
 		m.replayLiveTools(c, msg.SessionID)
 		// Watch setup can wait for the node and must leave the socket reader free.
-		go func() {
-			m.syncWatchWithRetry(ctx, msg.SessionID)
-			h.sendBacklog(ctx, c, m, msg.SessionID, msg.SinceSeq)
-		}()
+		c.subWG.Start(ctx, key, func() { m.syncWatchWithRetry(ctx, msg.SessionID) }, func(sub context.Context) {
+			h.sendBacklog(sub, c, m, msg.SessionID, msg.SinceSeq)
+		})
 	case "unsubscribe":
 		m := h.localMachine(msg.MachineID)
 		if m == nil {
@@ -2738,6 +2737,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		c.mu.Unlock()
 		h.bus.audience.unsubscribe(c, key)
 		h.mu.Unlock()
+		c.subWG.Cancel(key)
 		if had {
 			m.watcherLeft(msg.SessionID)
 			h.fleetClientsChanged()
@@ -2862,13 +2862,11 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			}
 			if frames, err := marshalItemsFrames(opts); err == nil {
 				if !m.queueConversationBacklog(sid, func() {
-					for _, b := range frames {
-						if !c.queue(b) {
-							break
-						}
-					}
+					sessioncache.QueueBacklog(ctx, frames, c.queue)
 				}) {
-					c.sendJSON(deletedConversationEvent(m.cfg.ID, sid))
+					if ctx.Err() == nil {
+						c.sendJSON(deletedConversationEvent(m.cfg.ID, sid))
+					}
 					return false
 				}
 			}
