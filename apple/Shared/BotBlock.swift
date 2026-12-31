@@ -108,6 +108,7 @@ nonisolated extension Interaction {
         (card.agent, card.agentLabelHint) = (agent, agentLabelHint)
         (card.hubGroup, card.manager, card.mutedFlag) = (hubGroup, manager, mutedFlag)
         (card.mirrorOf, card.agentID, card.agentType) = (mirrorOf, agentID, agentType)
+        card.delegating = delegating // who holds it: one the assistant has is not the user's yet, and counts as before
         (card.foldedUnderText, card.foldedUnderMachineIDText) = (foldedUnderText, foldedUnderMachineIDText)
         (card.foldedAsText, card.foldedSideText) = (foldedAsText, foldedSideText)
         // What became of an answer given before stays as it is known.

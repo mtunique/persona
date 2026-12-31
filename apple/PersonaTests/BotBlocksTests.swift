@@ -772,6 +772,19 @@ import PersonaWire
         #expect(app.pendingInteractions == [bare])
     }
 
+    /// A request the assistant or a supervisor still has does not become the user's by the block: it would be counted, and alert.
+    @Test func aCardTheAssistantHoldsStaysItsWhenItGoesQuiet() async throws {
+        for kind in ["question", "permission"] {
+            var held = try JSON.decoder.decode(Interaction.self, from: Data(#"{"id":"ix","machine_id":"m1","session_id":"side","kind":"\#(kind)","bot":{"id":"b-1","name":"Helper"}}"#.utf8))
+            held.delegating = true
+            let shut = held.withheld()
+            #expect(shut.delegating == true && shut.supervisorHeld == held.supervisorHeld && shut.answerableHere == held.answerableHere)
+            #expect(!AppModel.announcesInteraction(shut, replacing: held))
+            held.delegating = nil
+            #expect(held.withheld().delegating == nil)
+        }
+    }
+
     @Test func aCardGoesQuietInPlaceAndComesBackWholeFromTheHub() async throws {
         let app = AppModel(stateFolder: folder)
         app.receiveLiveInteraction(try card("ix", chat: "side", blocked: false))
