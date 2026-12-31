@@ -24,8 +24,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -242,7 +246,7 @@ func TestAssistantCodexLiveChecklist(t *testing.T) {
 	n := codexTestNode(t)
 	p, conn, _ := newFakeCodexOn(t, n, t.TempDir(), agentexec.CodexLink{Thread: testThread, Turn: "turn-1"}, func(s *procNow) { s.ID = testThread })
 	n.processes.Register(testThread, "", p)
-	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: p.StartedWith().Cwd, OriginKnown: true})
+	recordtest.Put(n.state, testThread, recordtest.Row{Launcher: "codex", Cwd: p.StartedWith().Cwd, OriginKnown: true})
 
 	notify := func(thread, plan string) {
 		n.codexNotified(conn, "turn/plan/updated", json.RawMessage(fmt.Sprintf(`{"threadId":%q,"turnId":"turn-1","plan":%s}`, thread, plan)))
@@ -320,7 +324,7 @@ func TestCodexAssistantInterruptClearsPersistedTasks(t *testing.T) {
 				t.Fatal(err)
 			}
 			tasks, observed := nowOf(p).Tasks, nowOf(p).TasksObserved
-			state, exists := n.state.get(p.ID())
+			state, exists := recordtest.Get(n.state, p.ID())
 			hubState, hubExists := hub[p.ID()]
 			if !exists || !hubExists || codexTaskProcess(n, p.ID()) != p || !p.Alive() {
 				t.Fatal("successful Stop lost the session or its live process")
@@ -675,7 +679,7 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 func codexTestNode(t testing.TB) *Node {
 	n, _ := testNode(t)
 
-	n.modes = map[string]sessionModes{}
+	resetSettingsBook(n)
 	n.transcriptMetaCache.ClearMetaAndScans()
 	n.logger = log.New(io.Discard, "", 0)
 	return n
@@ -698,7 +702,7 @@ func TestCodexTurnWithoutEffortOnAuto(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.noteModes(testThread, "default", effortAuto)
-	if err := n.deliverCodex(ctx, c, "", "你好", nil); err != nil {
+	if err := askCodex(ctx, n, c, "", "你好", nil); err != nil {
 		t.Fatal(err)
 	}
 	ts := f.sent("turn/start")
@@ -749,7 +753,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 
 	// Idle: a new turn, with the mode and effort the app chose.
 	n.noteModes(testThread, "auto", "high")
-	if err := n.deliverCodex(ctx, c, "<persona-context>\nx\n</persona-context>", "你好", nil); err != nil {
+	if err := askCodex(ctx, n, c, "<persona-context>\nx\n</persona-context>", "你好", nil); err != nil {
 		t.Fatal(err)
 	}
 	ts := f.sent("turn/start")
@@ -777,7 +781,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 	})
 
 	// While the turn runs a message is steered into it.
-	if err := n.deliverCodex(ctx, c, "", "再补一句", nil); err != nil {
+	if err := askCodex(ctx, n, c, "", "再补一句", nil); err != nil {
 		t.Fatal(err)
 	}
 	st := f.sent("turn/steer")
@@ -807,7 +811,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 	})
 
 	// A photo goes in as a local file the rollout records (and the app shows as a thumbnail).
-	if err := n.deliverCodex(ctx, c, "", "", []proto.Image{{Mime: "image/png", Data: "iVBORw0KGgo="}}); err != nil {
+	if err := askCodex(ctx, n, c, "", "", []proto.Image{{Mime: "image/png", Data: "iVBORw0KGgo="}}); err != nil {
 		t.Fatal(err)
 	}
 	last := f.sent("turn/start")
@@ -951,7 +955,7 @@ func codexSandboxPolicy(mode, memDir string) map[string]any {
 
 func TestModeFromCodex(t *testing.T) {
 	for _, mode := range []string{"default", "auto", "plan", proto.ModeBypass} {
-		a, s := codexPolicy(mode)
+		a, s := codex.ThreadPolicy(mode)
 		if got := modelpool.ModeFromCodex(a, s); got != mode {
 			t.Errorf("%s → (%s, %s) → %s", mode, a, s, got)
 		}
@@ -1115,7 +1119,7 @@ func TestCodexGetsRealWritableRoots(t *testing.T) {
 			}
 			// A path written through the link (an older turn's) is still inside the memory, and nothing climbs out.
 			// The command is a POSIX shell line: the path goes in quoted and with forward slashes, as on Windows too (#32626).
-			if !readsOnlyMemory("cat \""+filepath.ToSlash(filepath.Join(shown, "MEMORY.md"))+"\"", root, mem) || !sessionassistant.UnderMemory([]string{filepath.Join(shown, "new.md")}, root, mem) ||
+			if !nodeassistant.ReadsOnlyMemory("cat \""+filepath.ToSlash(filepath.Join(shown, "MEMORY.md"))+"\"", root, mem) || !sessionassistant.UnderMemory([]string{filepath.Join(shown, "new.md")}, root, mem) ||
 				sessionassistant.UnderMemory([]string{filepath.Join(shown, "..", "evil.md")}, root, mem) {
 				t.Fatalf("memory paths through %s are not matched against %s", shown, mem)
 			}
@@ -1147,7 +1151,7 @@ func TestCodexGetsRealWritableRoots(t *testing.T) {
 				t.Fatalf("the session's cwd changed to %s", p.StartedWith().Cwd)
 			}
 			n.noteModes(testThread, "default", "")
-			if err := n.deliverCodex(ctx, c, "", "看一下", nil); err != nil {
+			if err := askCodex(ctx, n, c, "", "看一下", nil); err != nil {
 				t.Fatal(err)
 			}
 			var turn struct {
@@ -1174,7 +1178,7 @@ func TestAssistantCodexTurnError(t *testing.T) {
 	cwd := t.TempDir()
 	p, _, f := newFakeCodexOn(t, n, cwd, agentexec.CodexLink{Thread: testThread}, func(s *procNow) { s.ID = testThread })
 	n.processes.Register(testThread, "", p)
-	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: cwd, OriginKnown: true})
+	recordtest.Put(n.state, testThread, recordtest.Row{Launcher: "codex", Cwd: cwd, OriginKnown: true})
 
 	turn := func(id string) {
 		f.push(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": testThread, "turn": map[string]any{"id": id, "status": "inProgress"}}})
@@ -1472,11 +1476,11 @@ func TestVisitorCodexExcludesOwnerMemory(t *testing.T) {
 	if !strings.Contains(raw, `"mcp_servers.persona.tools.larkx_guest_reply.approval_mode":"approve"`) || strings.Count(raw, `approval_mode":"approve"`) != 1 {
 		t.Error("only the reviewed guest reply tool should be preapproved")
 	}
-	if st, ok := n.state.get(p.ID()); !ok || !st.Visitor {
+	if st, ok := recordtest.Get(n.state, p.ID()); !ok || !st.Visitor {
 		t.Error("thread published before its visitor mark")
 	}
 	n.noteModes(p.ID(), proto.ModeBypass, "")
-	if err := n.deliverCodex(t.Context(), c, "", "follow up", nil); err != nil {
+	if err := askCodex(t.Context(), n, c, "", "follow up", nil); err != nil {
 		t.Fatal(err)
 	}
 	turn := string(f.sent("turn/start")[0].Params)
@@ -1498,7 +1502,7 @@ func TestVisitorCodexRejectsUnsafeThread(t *testing.T) {
 			p, c, f := newFakeCodex(t, n, t.TempDir(), func(s *procNow) { s.Visitor = true })
 			id, method := "", "thread/start"
 			if reason == "owner" {
-				n.state.put(testThread, sessionState{Launcher: "codex", Cwd: "owner"})
+				recordtest.Put(n.state, testThread, recordtest.Row{Launcher: "codex", Cwd: "owner"})
 			} else {
 				id, method = "other", "thread/resume"
 			}
@@ -1507,7 +1511,7 @@ func TestVisitorCodexRejectsUnsafeThread(t *testing.T) {
 			if err := n.openAssistantCodex(t.Context(), c, id, p.StartedWith().Cwd, id != ""); err == nil || p.ID() != "" {
 				t.Error("published unverified thread")
 			}
-			st, ok := n.state.get(testThread)
+			st, ok := recordtest.Get(n.state, testThread)
 			if st.Visitor || (reason == "owner" && (!ok || st.Cwd != "owner")) {
 				t.Error("overwrote existing ownership")
 			}
@@ -1597,4 +1601,56 @@ func (n *Node) leaves() []*nodeassistant.Process {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.seat().HandOver()
+}
+
+// noSendEffects is a message no node keeps records of.
+type noSendEffects struct{}
+
+func (noSendEffects) TurnBegins(*nodeassistant.Process)                                {}
+func (noSendEffects) Reordered(*nodeassistant.Process)                                 {}
+func (noSendEffects) Written(context.Context, *nodeassistant.Process, time.Time, bool) {}
+
+// tellClaude puts in to p as a send does once it has the process, and leaves an idle p idle: these cases are about the
+// message, not its turn. urgent: ahead of what waits.
+func tellClaude(p *nodeassistant.Process, in agentexec.ProcessInput, urgent ...bool) error {
+	target, err := new(nodeassistant.Owner).Bind(p.ID(), nodeassistant.Input{})
+	if err != nil {
+		return err
+	}
+	target.WentOnWith(p.ID(), p)
+	target.ThroughClaude(noSendEffects{}, "", p.Runs(), nil, false, in, len(urgent) > 0, "", nodeassistant.StartTries{})
+	target.Tries(false, nil)
+	if !p.Turning() {
+		defer p.ReleaseTurn()
+	}
+	_, err = target.Send(context.Background(), target.Binding(), agentexec.SendRequest{})
+	return err
+}
+
+// bound is a request for conversation id, as the admission of a message makes it.
+func bound(n *Node, id string) nodeassistant.Target {
+	target, _, err := n.resolveAssistant(context.Background(), id, n.assistantInput(time.Time{}))
+	if err != nil {
+		panic(err)
+	}
+	return target
+}
+
+// askCodex puts one message to c as a send does once it has the process.
+func askCodex(ctx context.Context, n *Node, c *nodeassistant.CodexConn, live, text string, images []proto.Image, skills ...assistantskills.Entry) error {
+	p, target := c.Process(), bound(n, c.Process().ID())
+	target.WentOnWith(p.ID(), p)
+	target.ThroughCodex(assistantCodexSend{n}, sessionexec.SendTrace(ctx), p.Runs(), nil, false, false, sessionassistant.QueuesExplicitly(ctx), skills)
+	_, err := target.Send(ctx, target.Binding(), agentexec.SendRequest{Delivery: agentexec.Delivery{Text: text, Images: images}, Context: live})
+	return err
+}
+
+// retires has a message that wanted other tools join p while it works, so p is let go once it settled.
+func retires(t *testing.T, n *Node, p *nodeassistant.Process) {
+	t.Helper()
+	target := bound(n, p.ID())
+	target.WentOnWith(p.ID(), p)
+	if until, err := target.GoesInto(nodeassistant.SentBy(false, false, false, false), p.Runs(), agentexec.ReplacementAsk{OtherTools: true}, agentexec.ReplacementNeed{}, false); err != nil || until == "" {
+		t.Fatalf("the process stays (%q, %v)", until, err)
+	}
 }

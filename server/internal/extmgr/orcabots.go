@@ -50,7 +50,6 @@ type orcaBotDiscovery struct {
 	registry *agents.BotRegistry
 	found    map[string]agents.BotRegistration // the sources made for the bots found
 	held     agents.HeldBots                   // the sources' bots as last read
-	byHand   agents.BotsByHand                 // the bots manager.json's endpoints bind
 	reading  map[string]bool                   // the computers being read, each with whether to read it once more
 }
 
@@ -129,9 +128,10 @@ func (h *Manager) orcaRoster(ctx context.Context, m *Machine) (*proto.OrcaBotRos
 	ctx, cancel := context.WithTimeout(ctx, orcaBotsTimeout)
 	defer cancel()
 	var roster proto.OrcaBotRoster
-	if err := m.call(ctx, orcaRosterMethod, map[string]any{}, &roster); err != nil {
+	if err := m.call(ctx, orcaRosterMethod, proto.OrcaBotRosterRequest{Bound: agents.BoundChats(h.cfg.Bots.Endpoints, m.cfg.ID)}, &roster); err != nil {
 		return nil, err
 	}
+	agents.LeaveOutUnsure(h.cfg.Bots.Endpoints, m.cfg.ID, &roster)
 	h.orcaBots.held.Withhold(m.cfg.ID, &roster) // by the rules of now: it may have been on its way when they changed
 	return &roster, nil
 }
@@ -151,7 +151,7 @@ func (h *Manager) foundOrcaBots(machine string, roster *proto.OrcaBotRoster, com
 	want := map[string]agents.BotRegistration{}
 	if h.orcaBotsOn() {
 		for _, b := range roster.Bots {
-			if b.BotID != "" && h.orcaBots.byHand.Of(h.cfg.Bots.Endpoints, machine, b) == "" {
+			if b.BotID != "" && agents.BoundByHand(h.cfg.Bots.Endpoints, machine, b) == "" {
 				reg := agents.DiscoveredBot(machine, string(b.BotID), b.Name)
 				want["bot_"+reg.ID] = reg
 			}
@@ -250,6 +250,7 @@ type orcaBotRow struct {
 	NeedsYou    int    `json:"needs_you"`
 	Open        int    `json:"open_items"`
 	Session     string `json:"session"`
+	Blocked     bool   `json:"blocked,omitempty"` // handled in Orca only: nothing here reads it or sends to it
 }
 
 // callOrcaBotTool runs one of the tools for the assistant.
@@ -327,10 +328,10 @@ func (h *Manager) toolOrcaBotList(ctx context.Context, machine string) (any, err
 
 // orcaBotRowOf is b as the tools answer it.
 func (h *Manager) orcaBotRowOf(m *Machine, b proto.OrcaBot) orcaBotRow {
-	id := cmp.Or(h.orcaBots.byHand.Of(h.cfg.Bots.Endpoints, m.cfg.ID, b), agents.DiscoveredBot(m.cfg.ID, string(b.BotID), b.Name).ID)
+	id := cmp.Or(agents.BoundByHand(h.cfg.Bots.Endpoints, m.cfg.ID, b), agents.DiscoveredBot(m.cfg.ID, string(b.BotID), b.Name).ID)
 	session := "bot_" + id + ":" + agents.BotSessionKey
 	row := orcaBotRow{Machine: m.cfg.ID, MachineName: m.name(), Bot: string(b.BotID), Name: b.Name, Agent: b.Agent,
-		Paused: b.Paused, Specialty: b.Specialty, HomeChat: orcaHomeChat(b), NeedsYou: b.NeedsYou, Open: b.Open, Session: session}
+		Paused: b.Paused, Specialty: b.Specialty, HomeChat: orcaHomeChat(b), NeedsYou: b.NeedsYou, Open: b.Open, Session: session, Blocked: b.Blocked}
 	if b.LastActiveMs > 0 {
 		row.LastActive = time.UnixMilli(b.LastActiveMs).UTC().Format(time.RFC3339)
 	}
@@ -378,13 +379,10 @@ func (h *Manager) orcaBotTarget(ctx context.Context, machine, bot string) (*Mach
 			}
 		}
 	}
-	switch len(found) {
-	case 0:
-		return nil, proto.OrcaBot{}, errors.New("no Orca bot " + bot + " on a connected computer; orca_bot_list shows them")
-	case 1:
-		return found[0], bots[0], nil
+	if err := agents.OneBot(bot, bots); err != nil {
+		return nil, proto.OrcaBot{}, err
 	}
-	return nil, proto.OrcaBot{}, errors.New("more than one bot is called " + bot + "; name the computer (machine) or the bot's id")
+	return found[0], bots[0], nil
 }
 
 // orcaItemRow is one open item as orca_bot_read answers it.

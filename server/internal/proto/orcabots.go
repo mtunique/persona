@@ -17,17 +17,24 @@ import (
 type OrcaRef string
 
 // OrcaHomeWithheld is the HomeSessionID of a bot that has a Home Chat open in a blocked Agent folder: it has one, and not
-// which.
+// which. A manager that has named the chat itself is told that it is that one (OrcaBotRosterRequest).
 const OrcaHomeWithheld OrcaRef = "withheld"
+
+// OrcaBotRosterRequest is what agentbot.roster takes. Bound are the Orca sessions that endpoints in manager.json bind on the
+// computer, an empty list for none. An older manager leaves it out.
+type OrcaBotRosterRequest struct {
+	Bound []OrcaRef `json:"bound"`
+}
 
 // OrcaBotRoster is what agentbot.roster answers: the bots of the computer's Orca. Running is false when Orca is not
 // running there (no bots then, and nothing failed). Chats says that the node answers agentbot.chats, agentbot.chat.open
-// and agentbot.chat.start now: it lists Orca's chats as sessions, so there is somewhere to go to. An older node leaves
-// it out.
+// and agentbot.chat.start now: it lists Orca's chats as sessions, so there is somewhere to go to. Bound says that the node
+// went by the request's: a Home Chat it withholds is none of those. An older node leaves both out.
 type OrcaBotRoster struct {
 	Running bool      `json:"running"`
 	Bots    []OrcaBot `json:"bots"`
 	Chats   bool      `json:"chats,omitempty"`
+	Bound   bool      `json:"bound,omitempty"`
 }
 
 // OrcaBot is one bot. BotID is Orca's id for it, the same for the bot's whole life (a new Home Chat keeps it).
@@ -63,6 +70,8 @@ type OrcaBot struct {
 	// Waiting is what waits on the owner and in which chat, newest activity first, at most OrcaBotWaitingMax: its items
 	// that need them, and its chats that stand on an approval or an answer.
 	Waiting []OrcaBotWaiting `json:"waiting,omitempty"`
+	// Blocked: a rule of the computer's blocks Folder, so the bot is handled in Orca alone (CodeBotBlocked).
+	Blocked bool `json:"blocked,omitempty"`
 }
 
 // OrcaWaitingChat starts the ID of an OrcaBotWaiting that is a chat standing on a request; the rest is the chat.
@@ -200,7 +209,8 @@ const (
 // Agent source status"), in that API's camelCase. SessionID is the Persona session of its open Home Chat on MachineID,
 // which a client opens as any Agent's; left out while no list has it. Purpose and Ask are one plain line each. BotID is
 // the id its chats' sessions on MachineID carry (Session.bot.id). ChatsAvailable: the bot's chats can be read (`GET
-// …/chats`). Waiting is what waits on the owner and where, newest activity first.
+// …/chats`). Waiting is what waits on the owner and where, newest activity first. Blocked: a rule of its computer's blocks
+// its folder, so it is handled in Orca alone (CodeBotBlocked).
 type SessionBot struct {
 	BotID       OrcaRef           `json:"botId,omitempty"`
 	MachineID   wireids.MachineID `json:"machineId"`
@@ -216,6 +226,7 @@ type SessionBot struct {
 
 	ChatsAvailable bool                `json:"chatsAvailable,omitempty"`
 	Waiting        []SessionBotWaiting `json:"waiting,omitempty"`
+	Blocked        bool                `json:"blocked,omitempty"`
 }
 
 // SessionBotWaiting is one thing that waits on a bot's owner, as a client gets it (OrcaBotWaiting): a client opens

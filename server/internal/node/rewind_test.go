@@ -102,7 +102,7 @@ func TestClaudeSimMatchesRecordedScreens(t *testing.T) {
 func rewindNode(t *testing.T, sim *claudeSim, agent, status string) *Node {
 	t.Helper()
 	a := host.Agent{PaneID: "w1:p1", Agent: agent, AgentStatus: status}
-	return &Node{hosts: herdrHosts(sim.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": a}, nil), state: newState()}
+	return &Node{hosts: herdrHosts(sim.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": a}, nil), state: newRecords()}
 }
 
 func rewindCode(t *testing.T, err error) string {
@@ -184,7 +184,7 @@ func TestRewindWaitsForALateRestoredPrompt(t *testing.T) {
 					t.Fatal(err)
 				}
 				n.localTranscripts.Files().Replace(map[string]*transcript.File{"s1": f})
-				n.watches = map[string]*watch{}
+				n.watchBook.ReplaceActive(map[string]*watch{})
 				n.transcriptMetaCache.Metas().Replace(map[string]quickMeta{})
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -525,7 +525,7 @@ func TestRewindLeavesTheRewoundTurnsOutOfTheTranscript(t *testing.T) {
 	if _, err := f.Refresh(); err != nil {
 		t.Fatal(err)
 	}
-	n := &Node{watches: map[string]*watch{}}
+	n := &Node{}
 	n.localTranscripts.Files().Replace(map[string]*transcript.File{"s1": f})
 	n.forgetRewound("s1", rewindOpts{Prompt: "二", Occurrence: 1})
 	items, _, span := f.Page(0, 100)
@@ -596,7 +596,7 @@ func TestSessionListRewindKeepsVisibleFailureWhenHiddenTurnSucceeded(t *testing.
 		seedLiveAgents(n, map[string]host.Agent{id: n.panes.View().Agent("s1")})
 		n.localTranscripts.Paths().Replace(map[string]string{id: p}, nil)
 		n.transcriptMetaCache.ClearMetaAndScans()
-		n.watches = map[string]*watch{}
+		n.watchBook.ReplaceActive(map[string]*watch{})
 		return n
 	}
 	lastText := func(n *Node) string {
@@ -720,7 +720,7 @@ func TestAppRewindLeavesTheRewoundTurnOutOfTheSessionList(t *testing.T) {
 			seedLiveAgents(n, map[string]host.Agent{id: n.panes.View().Agent("s1")})
 			n.localTranscripts.Paths().Replace(map[string]string{id: p}, nil)
 			n.transcriptMetaCache.ClearMetaAndScans()
-			n.watches = map[string]*watch{}
+			n.watchBook.ReplaceActive(map[string]*watch{})
 			row := func() proto.Session {
 				t.Helper()
 				for _, s := range n.sessionList(context.Background(), false) {
@@ -777,7 +777,7 @@ func TestRewindOverALocalCommand(t *testing.T) {
 		seedLiveAgents(n, map[string]host.Agent{id: n.panes.View().Agent("s1")})
 		n.localTranscripts.Paths().Replace(map[string]string{id: p}, nil)
 		n.transcriptMetaCache.ClearMetaAndScans()
-		n.watches = map[string]*watch{}
+		n.watchBook.ReplaceActive(map[string]*watch{})
 		return n, sim
 	}
 
@@ -870,7 +870,7 @@ func TestRewindTerminalByTargetItemID(t *testing.T) {
 		seedLiveAgents(n, map[string]host.Agent{id: n.panes.View().Agent("s1")})
 		n.localTranscripts.Paths().Replace(map[string]string{id: p}, nil)
 		n.transcriptMetaCache.ClearMetaAndScans()
-		n.watches = map[string]*watch{}
+		n.watchBook.ReplaceActive(map[string]*watch{})
 		return n, sim
 	}
 

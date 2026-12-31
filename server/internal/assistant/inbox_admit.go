@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/triagepace"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -55,6 +54,7 @@ func (s *Service) admitInbox(ctx context.Context, batch *ledger.Round, todo []le
 func (s *Service) admit(ctx context.Context, batch *ledger.Round, todo []ledger.Ref) {
 	b := &s.inbox
 	verdicts := make([]assist.Verdict, len(todo))
+	triageCtx := context.WithValue(ctx, triageMemoryKey{}, s.extensionMemoryBatch(ctx))
 	window, stop := context.WithTimeout(context.Background(), admitWindow)
 	defer stop()
 	sem := make(chan struct{}, triageConcurrency)
@@ -78,7 +78,7 @@ func (s *Service) admit(ctx context.Context, batch *ledger.Round, todo []ledger.
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			_, verdicts[i] = s.askTriage(ctx, r, admitTimeout)
+			_, verdicts[i] = s.askTriage(triageCtx, r, admitTimeout)
 		}()
 	}
 	wg.Wait()
@@ -160,12 +160,8 @@ func (s *Service) inboxTriage() InboxTriage {
 	// named), so the apps name the one behind by its address.
 	for id, f := range mailErrs {
 		code := inboxcontext.KnownReadError(f.ReadError)
-		reasonKey := "assistant-inbox_admit.read_" + code
-		if code == assistantwire.ReadTimeout {
-			reasonKey = "assistant-inbox_admit.read_mail_timeout"
-		}
 		out.Sources = append(out.Sources, InboxTriageSource{Source: "mail:" + id, Name: f.Email, State: "ok", ReadError: code,
-			ReadReason: i18n.T(l, reasonKey)})
+			ReadReason: i18n.T(l, inboxcontext.MailReadReasonKey(code))})
 	}
 	sort.Slice(out.Sources, func(i, j int) bool { return out.Sources[i].Source < out.Sources[j].Source })
 	return out
