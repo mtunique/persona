@@ -13,6 +13,7 @@ type TodoUpdateFields struct {
 	Notes               json.RawMessage `json:"notes"`
 	Due                 json.RawMessage `json:"due"`
 	Remind              json.RawMessage `json:"remind"`
+	Depth               json.RawMessage `json:"depth"`
 	Priority            json.RawMessage `json:"priority"`
 	Project             json.RawMessage `json:"project"`
 	Audience            json.RawMessage `json:"audience"`

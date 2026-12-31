@@ -7,6 +7,7 @@ Record work/reminders; run via task_plan. Reuse the original to-do for the same 
     "title"
   ],
   "properties": {
+    "depth": {"type": "string", "enum": ["quick", "deep"], "description": "Owner time: minutes or focused work."},
     "title": {
       "type": "string",
       "description": "One-line task in user's language."

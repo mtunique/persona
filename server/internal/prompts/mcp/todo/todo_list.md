@@ -4,6 +4,8 @@ List Persona to-dos (not Feishu tasks): open/failed starts by default, due first
 {
   "type": "object",
   "properties": {
+    "depth": {"type": "string", "enum": ["quick", "deep"], "description": "Owner time: minutes or focused work."},
+    "view": {"type": "string", "enum": ["decisions", "digest"], "description": "Main only: pending cards or scheduled attention summary. Only depth and limit apply."},
     "status": {
       "type": "string",
       "enum": [

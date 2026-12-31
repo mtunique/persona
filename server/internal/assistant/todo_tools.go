@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
@@ -45,7 +46,7 @@ func (s *Service) toolTodo(ctx context.Context, machine, self, name string, args
 	}
 	switch name {
 	case "todo_list":
-		return s.toolTodoListFor(ctx, self, args)
+		return s.listTodoTool(ctx, machine, self, args)
 	case "todo_get":
 		return s.toolTodoGet(ctx, machine, self, args)
 	case "todo_create":
@@ -69,62 +70,25 @@ func (s *Service) toolTodo(ctx context.Context, machine, self, name string, args
 // ---- reading ----
 
 func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.RawMessage) (string, error) {
-	var a struct {
-		Status         string `json:"status"`
-		DueBefore      string `json:"due_before"`
-		DueAfter       string `json:"due_after"`
-		Overdue        bool   `json:"overdue"`
-		WithAgents     *bool  `json:"with_agents"`
-		Query          string `json:"query"`
-		Project        string `json:"project"`
-		Kind           string `json:"kind"`
-		ConversationID string `json:"conversation_id"`
-		WaitingKind    string `json:"waiting_kind"`
-		Limit          int    `json:"limit"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return "", fmt.Errorf("arguments: %w", err)
-	}
-	status := cmpOr(strings.ToLower(strings.TrimSpace(a.Status)), "open")
-	if status != "open" && status != "done" && status != "all" {
-		return "", fmt.Errorf("status must be open, done or all, not %q", a.Status)
-	}
-	if a.Limit <= 0 {
-		a.Limit = 50
-	}
-	a.Limit = min(a.Limit, 200)
+	return s.listTodoTool(ctx, "", self, args)
+}
+
+func (s *Service) listTodoTool(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	now, loc := time.Now(), s.location(ctx)
-	var before, after time.Time
-	if a.DueBefore != "" {
-		at, day, err := schedule.ReadToolTime(a.DueBefore, now, loc)
-		if err != nil {
-			return "", fmt.Errorf("due_before: %w", err)
-		}
-		before = at
-		if day {
-			before = at.AddDate(0, 0, 1).Add(-time.Second) // through that day
-		}
-	}
-	if a.DueAfter != "" {
-		at, _, err := schedule.ReadToolTime(a.DueAfter, now, loc)
-		if err != nil {
-			return "", fmt.Errorf("due_after: %w", err)
-		}
-		after = at
-	}
-	kind := strings.ToLower(strings.TrimSpace(a.Kind))
-	if kind != "" && kind != "todo" && kind != db.KindConcern {
-		return "", fmt.Errorf("kind must be todo or concern, not %q", a.Kind)
-	}
-	convID, err := tododir.ResolveToolConversationID(a.ConversationID, self)
+	a, err := tododir.ParseListQuery(args, self, now, loc, schedule.ReadToolTime)
 	if err != nil {
 		return "", err
 	}
-	waitingKind, err := tododir.WaitingKind(a.WaitingKind)
-	if err != nil {
-		return "", err
+	if a.View != "" {
+		if !s.isMain(ctx, self) || !s.canReadPersonalMemory(ctx, machine, self) {
+			return "", errors.New("attention views require the main conversation")
+		}
+		board := briefTaskPort{s: s}.BoardRows(ctx, string(s.botLang(ctx)), s.webBase(ctx), now)
+		open := briefTodoPort{s: s}.OpenProgressTodos(ctx)
+		return cmp.Or(briefingadapt.AttentionSummary(s.attentionNow(ctx), now.In(loc), board, open, a.View, a.Depth, a.Limit, true), `{"attention":{}}`), nil
 	}
-	q := strings.ToLower(strings.TrimSpace(a.Query))
+	status, kind, convID, waitingKind := a.Status, a.Kind, a.ConversationID, a.WaitingKind
+	before, after, q := a.Before, a.After, a.Query
 	project := ""
 	if p := strings.TrimSpace(a.Project); p != "" {
 		slug, err := s.todoProject(ctx, p)
@@ -135,7 +99,7 @@ func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.Ra
 	}
 
 	list, err := projectBookRows(ctx, &s.todos, nil, func(t *Todo) bool {
-		return !(status == "open" && t.DoneAt != nil && t.StartError == "" || status == "done" && t.DoneAt == nil) &&
+		return (a.Depth == "" || a.Depth == t.Depth) && !(status == "open" && t.DoneAt != nil && t.StartError == "" || status == "done" && t.DoneAt == nil) &&
 			(project == "" || t.Project == project) && (waitingKind == "" || t.WaitingKind == waitingKind) &&
 			(kind == "" || (kind == db.KindConcern) == t.IsConcern()) && (t.ItemType != db.ItemTypePersonal || !isOutwardReader(ctx)) // the owner's own: not a visitor's
 	}, formatOwnedTodo)
@@ -423,6 +387,7 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		Notes              string          `json:"notes"`
 		Due                string          `json:"due"`
 		Remind             string          `json:"remind"`
+		Depth              string          `json:"depth"`
 		Priority           string          `json:"priority"`
 		Project            string          `json:"project"`
 		Kind               string          `json:"kind"`
@@ -446,7 +411,7 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		return "", errors.New("title is required")
 	}
 	if a.TopicMessageID != "" {
-		if a.Due != "" || a.Remind != "" || a.Priority != "" || a.Project != "" || a.Kind != "" ||
+		if a.Due != "" || a.Remind != "" || a.Priority != "" || a.Depth != "" || a.Project != "" || a.Kind != "" ||
 			a.Audience != "" || a.DirectionID != "" || a.ConversationID != "" || a.WaitingKind != "" || a.WaitingOn != "" ||
 			a.PartOf != nil || a.After != nil || a.RepositoryBindings != nil ||
 			len(a.BlockedByPR) > 0 {
@@ -499,7 +464,10 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 	if err != nil {
 		return "", err
 	}
-	plan.Priority = &pr
+	if err := assistantwire.ValidateDepth(a.Depth); err != nil {
+		return "", err
+	}
+	plan.Priority, plan.Depth = &pr, &a.Depth
 	aud, err := todoAudience(a.Audience)
 	if err != nil {
 		return "", err
@@ -666,6 +634,7 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 		{"notes", a.Notes, func(v string) error { v = strings.TrimSpace(v); e.Notes = &v; return nil }},
 		{"due", a.Due, func(v string) error { e.SetDue = true; return schedule.SetToolDue(&e, v, now, loc) }},
 		{"remind", a.Remind, func(v string) error { e.SetRemind = true; return schedule.SetToolRemind(&e, v, now, loc) }},
+		{"depth", a.Depth, func(v string) error { e.Depth = &v; return assistantwire.ValidateDepth(v) }},
 		{"priority", a.Priority, func(v string) error { pr, err := todoPriority(v); e.Priority = &pr; return err }},
 		{"project", a.Project, func(v string) error { return s.setTodoProject(ctx, &v, &e) }},
 		{"audience", a.Audience, func(v string) error { aud, err := todoAudience(v); e.Audience = &aud; return err }},
@@ -1157,6 +1126,9 @@ func todoLine(t Todo, now time.Time, loc *time.Location) string {
 	}
 	if t.Supervision != nil && t.Supervision.AutoReview != nil {
 		reviewSuffix = codereview.FormatTodoLineSuffix(t.Supervision.AutoReview.ViewInput(t.ID, now.UTC()), codereview.DefaultMaxDuration)
+	}
+	if t.Depth != "" {
+		reviewSuffix += " [depth=" + t.Depth + "]"
 	}
 	return tododir.FormatLine(tododir.NewLineInput(
 		t.ID, t.Title, t.Priority, t.Project, t.StartError != "", t.DoneAt != nil, t.IsConcern(), t.Origin != "" || t.Supervision != nil,

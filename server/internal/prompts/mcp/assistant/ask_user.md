@@ -5,6 +5,7 @@
   "type": "object",
   "required": ["questions"],
   "properties": {
+    "depth": {"type": "string", "enum": ["quick", "deep"], "description": "Owner time: minutes or focused work."},
     "todo_id": {
       "type": "string"
     },

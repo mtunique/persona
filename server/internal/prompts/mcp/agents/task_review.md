@@ -5,6 +5,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
   "type": "object",
   "required": ["todo_id", "verdict"],
   "properties": {
+    "depth": {"type": "string", "enum": ["quick", "deep"], "description": "Owner time: minutes or focused work."},
     "links": {
       "type": "array",
       "maxItems": 4,
@@ -213,7 +214,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
     },
     {{if .CoveredByTask}}"covered_by_todo_id": {
       "type": "string",
-      "description": "Optional: the id of another open task that is already actively carrying the remaining work. Use with accepted (name the target in note) or parked. The source is recorded as covered by that task, no postponement card is sent, and you are woken for a look-back when the covering task closes or is cancelled. The target must exist, be open and differ from this task."
+      "description": "Another open task already carrying the remaining work. Use with accepted (name the target in note) or parked. Records coverage without a postponement card. Wakes you when that task closes or is cancelled."
     },{{end}}
     "reversible": {
       "type": "boolean"

@@ -5,6 +5,7 @@
   "type": "object",
   "required": ["id"],
   "properties": {
+    "depth": {"type": "string", "enum": ["quick", "deep", ""], "description": "Owner time: minutes or focused work."},
     "id": {"type": "string"},
     "ask_valid": {"type": "string"},
     "ask_unknown": {"type": "string"},
