@@ -1447,6 +1447,7 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 				Text:           "Rinse copper sprayers after every citrus oil batch",
 				Status:         entry.LedgerStatusActive,
 				Origin:         "extracted",
+				UserEdited:     true,
 				CoveredIDs:     []string{"e-terrace-001"},
 				LastEvidenceAt: "2026-08-10",
 			}},

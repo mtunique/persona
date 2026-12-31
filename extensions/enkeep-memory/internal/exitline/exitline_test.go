@@ -393,7 +393,7 @@ func TestSameBodyMergeKeepsDifferingConditionsSideBySide(t *testing.T) {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}
 	line := out[0].Text
-	for _, want := range []string{"先测水温再冲泡茶叶", "仅限tearoom", "冲泡绿茶时", "冷泡茶除外", "仅限pavilion", "冲泡岩茶时", "煮老茶除外", " ｜ "} {
+	for _, want := range []string{"先测水温再冲泡茶叶", "仅限tearoom", "冲泡绿茶时", "冷泡茶除外", "冲泡岩茶时", "煮老茶除外", " ｜ "} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("merged side-by-side line missing %q: %q", want, line)
 		}

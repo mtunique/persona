@@ -95,6 +95,8 @@ type ClaimsContext struct {
 	// ScopeEntry is the member currently being read. Nil means its classification
 	// is unavailable, so legacy project bindings stay unchanged.
 	ScopeEntry *entry.Entry `json:"-"`
+	// ScopeUserOwned preserves an explicit user-edited/confirmed ledger carrier.
+	ScopeUserOwned bool `json:"-"`
 }
 
 func ctxEntryPersonFact(ctx ClaimsContext, e *entry.Entry) bool {
@@ -499,7 +501,7 @@ func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
 			Era:          p.Era,
 		})
 	}
-	bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID)
+	bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID, ctx.ScopeUserOwned)
 	return in
 }
 
@@ -1239,7 +1241,7 @@ func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede
 			MainSpaceNameSet:    ctx.MainSpaceNameSet,
 			Corrections:         allEvents(ctx.Corrections),
 		}
-		bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID)
+		bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID, ctx.ScopeUserOwned)
 		out = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
 	} else if len(cm.Groups) > 0 {
 		ensureClaimsContextSets(&ctx)

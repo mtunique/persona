@@ -137,6 +137,7 @@ type ApplicabilityInput struct {
 	ScopeMemoryClass   string `json:"-"`
 	ScopeOriginVersion string `json:"-"`
 	ScopeLedger        bool   `json:"-"`
+	ScopeUserOwned     bool   `json:"-"`
 	// LegacyDefaultGlobal reports that a Scope{Kind:entry.ScopeGlobal} was
 	// written by the old "no scope written -> global" default fill
 	// (curate.scopesOf before the applicability redesign). Such a global is
@@ -474,7 +475,7 @@ func SuppressLegacyProjectBinding(facet, memoryClass, originVersion string, ledg
 }
 
 func suppressInputProjectBinding(in ApplicabilityInput) bool {
-	return in.Seed == nil && SuppressLegacyProjectBinding(in.ScopeFacet, in.ScopeMemoryClass, in.ScopeOriginVersion, in.ScopeLedger)
+	return in.Seed == nil && !in.ScopeUserOwned && SuppressLegacyProjectBinding(in.ScopeFacet, in.ScopeMemoryClass, in.ScopeOriginVersion, in.ScopeLedger)
 }
 
 func bindEntryScopeProvenance(in *ApplicabilityInput, e *entry.Entry) {
@@ -484,11 +485,13 @@ func bindEntryScopeProvenance(in *ApplicabilityInput, e *entry.Entry) {
 	in.ScopeFacet = string(e.Facet)
 	in.ScopeMemoryClass = string(e.EffectiveMemoryClass())
 	in.ScopeOriginVersion = e.OriginVersion
+	in.ScopeUserOwned = e.User != nil
 }
 
-func bindClaimsScopeProvenance(in *ApplicabilityInput, e *entry.Entry, carrierID string) {
+func bindClaimsScopeProvenance(in *ApplicabilityInput, e *entry.Entry, carrierID string, userOwned bool) {
 	bindEntryScopeProvenance(in, e)
 	in.ScopeLedger = strings.HasPrefix(carrierID, "lr-") || strings.HasPrefix(carrierID, "lg-")
+	in.ScopeUserOwned = in.ScopeUserOwned || userOwned
 }
 
 func ComputeApplicability(in ApplicabilityInput) Applicability {
