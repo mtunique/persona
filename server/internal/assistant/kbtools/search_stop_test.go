@@ -33,7 +33,6 @@ func TestSearchToolOnlyUsesCompletedEmptyWording(t *testing.T) {
 	lang := c.host.Lang(ctx)
 	normalEmpty := i18n.T(lang, "assistant-kb_tools.search_empty", i18n.Args{"query": query})
 	incompleteEmpty := i18n.T(lang, "assistant-kb_tools.search_incomplete_empty")
-	partialNote := i18n.T(lang, "assistant-kb_tools.search_partial")
 
 	t.Run("completed empty", func(t *testing.T) {
 		out, err := c.formatSearchToolOutput(ctx, nil, query, "", 0, 0, nil, false, false, false, true,
@@ -78,7 +77,7 @@ func TestSearchToolOnlyUsesCompletedEmptyWording(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out, hits) || strings.Contains(out, partialNote) {
+		if _, body, ok := strings.Cut(out, "\n"); !ok || body != hits {
 			t.Fatalf("result-cap output changed unexpectedly:\n%s", out)
 		}
 		header := stopSearchHeader(t, out)
