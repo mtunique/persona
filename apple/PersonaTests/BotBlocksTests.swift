@@ -122,8 +122,7 @@ import PersonaWire
     @Test(arguments: ["card", "refusal"]) func oneChatsWordIsThatChatsAlone(by way: String) async throws {
         let blocks = store()
         try helpers(blocks, "home", "side")
-        var far = try session("side", bot: ["id": "b-1", "name": "Helper"])
-        far.key = chat("side", on: "m2")
+        let far = try session("side", bot: ["id": "b-1", "name": "Helper"], extra: ["machine_id": "m2"])
         blocks.hear(sessions: [far, try session("side", bot: ["id": "b-1", "name": "Helper"], group: "work")], group: "")
         world.lists = [chat("home"), chat("side")] // the app's list is as it was
         let before = blocks.ask(), told = Date.now
@@ -235,8 +234,7 @@ import PersonaWire
         func shut(_ group: String) -> [Bool] {
             ["home", "side"].map { blocks.shuts(chat: chat($0, group: group)) } + [own, mine].map { blocks.shuts(row: $0, group: group) }
         }
-        var twin = try session("home", bot: ["id": "b-1", "name": "Helper"])
-        twin.key = chat("home", on: "m2")
+        let twin = try session("home", bot: ["id": "b-1", "name": "Helper"], extra: ["machine_id": "m2"])
         blocks.hear(sessions: [twin], group: "")
         for (first, second) in [("", "work"), ("work", "")] {
             try say(true, first)
@@ -360,8 +358,7 @@ import PersonaWire
         let blocks = store(), hub = Rows(), row = "bot_mine:endpoint"
         follow(blocks, hub)
         let mine = try session("home", bot: ["id": "b-1", "name": "Helper", "home": true])
-        var far = try session("home", bot: ["id": "b-1", "name": "Helper", "home": true])
-        far.key = chat("home", on: "m2") // the same bot and session ids on another computer
+        let far = try session("home", bot: ["id": "b-1", "name": "Helper", "home": true], extra: ["machine_id": "m2"]) // the same bot and session ids on another computer
         blocks.hear(sessions: [mine, far], group: "")
         let open = [chat("home"), chat("home", on: "m2")]
         hub.rows[row] = handRow()
