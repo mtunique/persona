@@ -48178,6 +48178,75 @@
         }
       }
     },
+    "Handle it in Orca": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Handle it in Orca"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Orcaで対応してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 Orca 中处理"
+          }
+        }
+      }
+    },
+    "The folder this bot works in is blocked in Persona. Read its chats, answer it and write to it in Orca.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The folder this bot works in is blocked in Persona. Read its chats, answer it and write to it in Orca."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このボットの作業フォルダはPersonaでブロックされています。会話の確認、回答、メッセージの送信はOrcaで行ってください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 Bot 所在的文件夹已在 Persona 中屏蔽。请在 Orca 中查看它的对话、回答问题和发送消息。"
+          }
+        }
+      }
+    },
+    "Not sent [Blocked Bot]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not sent"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未送信"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未发送"
+          }
+        }
+      }
+    },
     "Open it in Orca": {
       "extractionState": "manual",
       "localizations": {

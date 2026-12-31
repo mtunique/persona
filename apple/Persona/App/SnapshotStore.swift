@@ -240,8 +240,10 @@ extension AppModel {
     /// A paired launch: last known machines, agents and pending interactions, so the lists are there offline and on a
     /// cold start, and what was on its way (`restoreOutbox`).
     func restoreSaved() {
+        botBlocks.restore() // first: nothing a blocked bot's chat said is shown again, and nothing for it goes out
         restoreSnapshot()
         restoreOutbox()
+        for key in chats.keys where botBlocks.shuts(chat: key) { stopOutbox(key) }
         restoreOwnSends()
     }
 

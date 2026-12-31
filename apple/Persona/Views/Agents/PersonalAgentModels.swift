@@ -218,6 +218,8 @@ extension APIClient {
         if query.legacy {
             return SessionListPage(sessions: try await personalAgentSessions(), remove: [], hasMore: nil, nextCursor: nil, revision: nil, total: nil)
         }
+        let blocks = (bots ?? Self.bots) as? BotBlocks
+        let asked = blocks?.ask()
         var parameters = query.parameters
         if let limit { parameters["limit"] = String(limit) }
         if let cursor { parameters["cursor"] = cursor }
@@ -228,9 +230,11 @@ extension APIClient {
             data = try await request("GET", "/api/v1/agents/sessions")
         }
         let response = data
-        return try await Task.detached(priority: .userInitiated) {
+        let page = try await Task.detached(priority: .userInitiated) {
             try JSON.decoder.decode(SessionListPage<PersonalAgentSession>.self, from: response)
         }.value
+        if let blocks, let asked { blocks.hear(page.sessions.compactMap { BotWord($0, group: group) }, group: group, asked: asked) }
+        return page
     }
 
     func personalAgentSessions() async throws -> [PersonalAgentSession] {

@@ -443,6 +443,7 @@ extension AppModel {
     /// equal, so nothing that reads the sessions redraws (#4683).
     func landSessionSummaries(_ rows: [Session], group: String) {
         let rows = keepingUndeletedConversations(rows)
+        botBlocks.hear(sessions: rows, group: group)
         // Merge against the raw unfolded rows in `sessionsByMachine`, not folded `allSessions`: otherwise a folded
         // `.unread` state from a side session would overwrite the parent's own raw state on a later page landing (#13524).
         // Only the computers the rows are of: the others' lists are left as they are, not copied and compared (#50715).

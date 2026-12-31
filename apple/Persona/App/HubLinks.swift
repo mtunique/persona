@@ -518,9 +518,14 @@ extension AppModel {
     /// Persona page shows (`APIClient.showing`).
     func api(_ group: String) -> APIClient? {
         #if DEBUG
-        if let apiForTests { return apiForTests }
+        if var client = apiForTests {
+            if client.bots == nil { client.bots = botBlocks }
+            return client
+        }
         #endif
-        return link(group)?.api.showing(assistantPick(in: group))
+        var client = link(group)?.api.showing(assistantPick(in: group))
+        client?.bots = botBlocks
+        return client
     }
 
     /// Back in the app: every group's socket opens again.

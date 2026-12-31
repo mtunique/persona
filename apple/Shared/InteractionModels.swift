@@ -618,6 +618,7 @@ nonisolated extension Interaction {
             reviewKind = nil
         }
         reviewContentHash = try c.decodeIfPresent(String.self, forKey: .reviewContentHash)
+        if isWithheld { self = withheld() }
     }
 
     // Explicit rather than synthesized so created_at uses the occurrence box's exact RFC3339 text.

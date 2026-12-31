@@ -42,7 +42,7 @@ nonisolated struct BotWaiting: Codable, Identifiable, Hashable, Sendable {
     fileprivate(set) var ask: String?
     let closed: Bool
     /// Only the Orca app takes the answer.
-    let terminalOnly: Bool
+    fileprivate(set) var terminalOnly: Bool
 
     private enum CodingKeys: String, CodingKey { case id, sessionId, chatTitle, ask, closed, terminalOnly }
 
@@ -55,6 +55,9 @@ nonisolated struct BotWaiting: Codable, Identifiable, Hashable, Sendable {
         closed = c.flag(.closed)
         terminalOnly = c.flag(.terminalOnly)
     }
+
+    /// Only that it waits is said of a blocked bot's question.
+    mutating func withhold() { (sessionId, chatTitle, ask, terminalOnly) = (nil, nil, nil, true) }
 }
 
 nonisolated extension PersonalAgentSession {
@@ -66,6 +69,10 @@ nonisolated extension PersonalAgentSession {
         guard let held = bot, let said = newer.bot else { return self }
         var row = self
         if (newer.previewText ?? "").isEmpty { (row.previewText, row.previewIsMine) = (nil, nil) }
+        if said.blocked {
+            row.bot?.blocked = true
+            row.bot?.chatsAvailable = false
+        }
         if (said.ask ?? "").isEmpty { row.bot?.ask = nil }
         if (said.sessionId ?? "").isEmpty { row.bot?.sessionId = nil }
         row.bot?.waiting = held.waiting.compactMap { question in
@@ -350,7 +357,11 @@ extension APIClient {
 
     /// Only for a row whose `chatsAvailable` is true.
     func botChats(_ target: BotChatTarget) async throws -> BotChatList {
-        try await get(Self.agentPath(target.row.rawValue) + "/chats", as: BotChatList.self).checked(for: target)
+        let blocks = (bots ?? Self.bots) as? BotBlocks
+        let asked = blocks?.ask()
+        let list = try await get(Self.agentPath(target.row.rawValue) + "/chats", as: BotChatList.self).checked(for: target)
+        if let blocks, let asked { blocks.hear(chats: list.chats.compactMap { target.address.key($0.sessionId) }, of: target.address, asked: asked) }
+        return list
     }
 
     /// Opens a chat Persona has no session of (`BotChat.Way.open`).

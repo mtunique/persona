@@ -656,6 +656,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         AppModel.shared.start()
         AppIconBadgeWatcher.shared.start(AppModel.shared)
         LiveActivityController.shared.start()
+        // A client made anywhere in the app (a notification's button, an intent) knows the blocked bots too (#50237).
+        APIClient.bots = AppModel.shared.botBlocks
         // A hub that retired this device's push registration answers its writes 409 (#9612): register again, then retry.
         APIClient.onPushRegistrationRequired = { group in await PushRegistrar.shared.registrationRequired(group: group).value }
         // Registers only where notifications are already allowed: the system's prompt waits for Persona's own ask

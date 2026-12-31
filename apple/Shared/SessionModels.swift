@@ -1373,6 +1373,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         compaction = c.decodeLossyIfPresent(CompactionRun.self, forKey: .compaction) // an odd one never drops the session
         work = c.decodeLossyIfPresent(WorkState.self, forKey: .work) // an odd one never drops the session
         hubGroup = try c.decodeIfPresent(String.self, forKey: .hubGroup)
+        if isWithheld { withhold() }
     }
 
     /// A text key a newer hub added: another type reads as none, and so does an empty one.
@@ -1384,21 +1385,24 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
 /// What Orca bot an Agent session belongs to (`Session.bot`, #42034): Orca's bot id, its name, and whether this
 /// session is the bot's open Home Chat (`home`). Absent on every other session and from older hubs. `untitled` (#50238):
 /// nobody has named this chat, and its `title` is only the word Orca shows for one ("Home", "Grok Chat"). The hub alone
-/// tells: a chat its owner called "Home" is not untitled.
+/// tells: a chat its owner called "Home" is not untitled. `blocked` (#50237): its folder is blocked on its computer, and only
+/// Orca reads and answers it (`BotBlocked`); absent says nothing.
 /// A reference, so `Session` stays lean on Debug stacks (`MainPagesStackTests`).
 nonisolated final class SessionBot: Codable, Hashable, Sendable {
     let id: String
     let name: String
     let home: Bool
     let untitled: Bool
+    let blocked: Bool
 
-    enum CodingKeys: String, CodingKey { case id, name, home, untitled }
+    enum CodingKeys: String, CodingKey { case id, name, home, untitled, blocked }
 
-    init(id: String = "", name: String = "", home: Bool = false, untitled: Bool = false) {
+    init(id: String = "", name: String = "", home: Bool = false, untitled: Bool = false, blocked: Bool = false) {
         self.id = id
         self.name = name
         self.home = home
         self.untitled = untitled
+        self.blocked = blocked
     }
 
     convenience init(from decoder: Decoder) throws {
@@ -1406,10 +1410,11 @@ nonisolated final class SessionBot: Codable, Hashable, Sendable {
         let id = (try c.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = (try c.decodeIfPresent(String.self, forKey: .name))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let home = try c.decodeIfPresent(Bool.self, forKey: .home) ?? false
-        guard !id.isEmpty || !name.isEmpty || home else {
+        let blocked = c.decodeLossyIfPresent(Bool.self, forKey: .blocked) ?? false
+        guard !id.isEmpty || !name.isEmpty || home || blocked else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "empty session bot"))
         }
-        self.init(id: id, name: name, home: home, untitled: c.decodeLossyIfPresent(Bool.self, forKey: .untitled) ?? false)
+        self.init(id: id, name: name, home: home, untitled: c.decodeLossyIfPresent(Bool.self, forKey: .untitled) ?? false, blocked: blocked)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1418,10 +1423,12 @@ nonisolated final class SessionBot: Codable, Hashable, Sendable {
         try c.encode(name, forKey: .name)
         try c.encode(home, forKey: .home)
         if untitled { try c.encode(untitled, forKey: .untitled) }
+        if blocked { try c.encode(blocked, forKey: .blocked) }
     }
 
     static func == (lhs: SessionBot, rhs: SessionBot) -> Bool {
-        lhs === rhs || (lhs.id == rhs.id && lhs.name == rhs.name && lhs.home == rhs.home && lhs.untitled == rhs.untitled)
+        lhs === rhs || (lhs.id == rhs.id && lhs.name == rhs.name && lhs.home == rhs.home && lhs.untitled == rhs.untitled
+            && lhs.blocked == rhs.blocked)
     }
 
     func hash(into hasher: inout Hasher) {
@@ -1429,6 +1436,7 @@ nonisolated final class SessionBot: Codable, Hashable, Sendable {
         hasher.combine(name)
         hasher.combine(home)
         hasher.combine(untitled)
+        hasher.combine(blocked)
     }
 }
 

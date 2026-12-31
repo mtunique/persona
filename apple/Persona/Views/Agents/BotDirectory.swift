@@ -33,13 +33,14 @@ import PersonaWire
         }
     }
 
-    func read(_ bot: BotAddress, api: APIClient) async {
-        guard api.group == bot.group else { return }
+    /// Whether the list was read whole.
+    @discardableResult func read(_ bot: BotAddress, api: APIClient) async -> Bool {
+        guard api.group == bot.group else { return false }
         let pages = try? await CursorPager.collectAll(maxPages: 5) { cursor -> ([PersonalAgentSession], String?) in
             let page = try await api.personalAgentListPage(SessionListQuery(provider: "bot"), cursor: cursor)
             return (page.sessions, page.hasMore == true ? page.nextCursor : nil)
         }
-        guard let pages, !Task.isCancelled else { return } // out of reach: what was known stays
+        guard let pages, !Task.isCancelled else { return false } // out of reach: what was known stays
         let read = Dictionary(pages.joined().compactMap { row in row.botAddress(group: bot.group).map { ($0, row) } },
                               uniquingKeysWith: { _, latest in latest })
         let next = rows.filter { $0.key.group != bot.group }.merging(read) { _, latest in latest }
@@ -47,6 +48,7 @@ import PersonaWire
         for (address, row) in next { nextTargets[address] = row.botChatTarget(group: address.group) }
         if rows != next { rows = next }
         if targets != nextTargets { targets = nextTargets }
+        return true
     }
 }
 

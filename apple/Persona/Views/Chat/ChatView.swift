@@ -430,7 +430,12 @@ struct ChatView: View {
     typealias Body = AnyView
 
     var body: AnyView {
-        buildBody()
+        model.botBlocks.shuts(chat: key) ? blockedPage() : buildBody()
+    }
+
+    /// Its bot is blocked (#50237): the page stays, and shows and reads nothing of the chat.
+    @inline(never) func blockedPage() -> AnyView {
+        AnyView(BotBlockedChat(key: key) { [botUI] in botUI.showsChats = false })
     }
 
     @inline(never) func buildBody() -> AnyView {
