@@ -25,7 +25,7 @@ func TestLegacyProjectBindingReviewKinds(t *testing.T) {
 		{name: "interaction-old", facet: string(entry.Interaction), origin: "daily/20@rules/5"},
 		{name: "universal-old", facet: string(entry.Judgement), class: entry.ClassUniversalContract, origin: "consolidate/2"},
 		{name: "ledger", ledger: true},
-		{name: "unknown-origin-allowed-kind", facet: string(entry.Interaction)},
+		{name: "missing-origin-preserved", facet: string(entry.Interaction), wantLimited: true},
 		{name: "new-extraction-preserved", facet: string(entry.Interaction), origin: "daily/21@rules/5", wantLimited: true},
 		{name: "ops-runbook-preserved", facet: string(entry.Judgement), class: entry.ClassOpsRunbook, origin: "daily/18@rules/5", wantLimited: true},
 		{name: "unclassified-preserved", facet: string(entry.Judgement), origin: "consolidate/2", wantLimited: true},
@@ -84,7 +84,8 @@ func TestColdMemberClassificationControlsProjectBinding(t *testing.T) {
 	lookup := func(id string) *entry.Entry {
 		return &entry.Entry{Facet: entry.Judgement, MemoryClassV06: entry.ClassOpsRunbook}
 	}
-	ctx := ClaimsContext{ID: "j-parent", KnownProjects: []string{"proj-alpha"}, EntryByID: lookup}
+	ctx := ClaimsContext{ID: "j-parent", KnownProjects: []string{"proj-alpha"}, EntryByID: lookup,
+		ScopeEntry: &entry.Entry{Facet: entry.Judgement, MemoryClassV06: entry.ClassUniversalContract}}
 	groups := readMember(ClaimsMember{ColdSummary: cm}, ctx, ClaimsSupersession)
 	if len(groups) != 1 || groups[0].App.Place.Value != TriLimited {
 		t.Fatalf("ops cold member was widened: %+v", groups)

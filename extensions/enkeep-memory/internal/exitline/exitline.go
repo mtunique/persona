@@ -2445,11 +2445,11 @@ func foldItemForWire(it Item, opts Options) settle.WireApplicability {
 	}
 }
 
-func itemPlaceSignature(it Item, opts Options) string {
+func itemPlaceSignature(it Item) string {
 	if it.Reading == nil {
 		return ""
 	}
-	return settle.WirePlaceSignature(foldItemForWire(it, opts))
+	return settle.ReadingPlaceSignature(*it.Reading)
 }
 
 // FormatLine formats a single Item through the unified formatting pipeline
@@ -2507,7 +2507,7 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			buckets = append(buckets, bucket{lane: lane, key: key, items: []Item{it}})
 			continue
 		}
-		groupKey := lane + "\x1f" + itemPlaceSignature(it, opts) + "\x1f" + key
+		groupKey := lane + "\x1f" + itemPlaceSignature(it) + "\x1f" + key
 		if idx, ok := byKey[groupKey]; ok {
 			buckets[idx].items = append(buckets[idx].items, it)
 		} else {

@@ -4176,8 +4176,7 @@ func core15PlaceSignature(c Candidate) string {
 	if c.ApplicabilityReading == nil {
 		return ""
 	}
-	w := settle.FoldForWire(*c.ApplicabilityReading, c.ApplicabilityCorrections, "", false)
-	return settle.WirePlaceSignature(w)
+	return settle.ReadingPlaceSignature(*c.ApplicabilityReading)
 }
 
 // core15DedupBodyKey normalizes a rendered rule line for duplicate detection:

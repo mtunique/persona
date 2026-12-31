@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 )
 
 // Standing applicability library. It turns one learned entry's persisted
@@ -459,17 +458,23 @@ func ActorFromSessionClass(source string, c entry.SessionClass) (ActorRole, bool
 // ledger rules, interaction entries and universal contracts enter this review;
 // unclassified and all other kinds keep their existing bindings. Daily/21+
 // extraction retains the newer explicit-scope semantics.
-func SuppressLegacyProjectBinding(facet, memoryClass, originVersion string, ledger bool) bool {
-	allowed := ledger || entry.Facet(facet) == entry.Interaction ||
+func legacyScopeReviewKindAllowed(facet, memoryClass string, ledger bool) bool {
+	return ledger || entry.Facet(facet) == entry.Interaction ||
 		entry.MemoryClass(memoryClass) == entry.ClassUniversalContract
-	if !allowed || schema.OriginVersionDailyAtLeast(originVersion, 21) {
+}
+
+func SuppressLegacyProjectBinding(facet, memoryClass, originVersion string, ledger bool) bool {
+	if !legacyScopeReviewKindAllowed(facet, memoryClass, ledger) {
 		return false
 	}
-	return true
+	if ledger {
+		return true
+	}
+	return originVersion != "" && !entry.OriginVersionDailyAtLeast(originVersion, 21)
 }
 
 func suppressInputProjectBinding(in ApplicabilityInput) bool {
-	return SuppressLegacyProjectBinding(in.ScopeFacet, in.ScopeMemoryClass, in.ScopeOriginVersion, in.ScopeLedger)
+	return in.Seed == nil && SuppressLegacyProjectBinding(in.ScopeFacet, in.ScopeMemoryClass, in.ScopeOriginVersion, in.ScopeLedger)
 }
 
 func bindEntryScopeProvenance(in *ApplicabilityInput, e *entry.Entry) {

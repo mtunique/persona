@@ -1142,14 +1142,52 @@ func collectMembers(
 	return anyCycle, allDesc
 }
 
+func claimsScopeReviewAllowed(ctx ClaimsContext) bool {
+	facet, class := "", ""
+	if ctx.ScopeEntry != nil {
+		facet = string(ctx.ScopeEntry.Facet)
+		class = string(ctx.ScopeEntry.EffectiveMemoryClass())
+	}
+	ledger := strings.HasPrefix(ctx.ID, "lr-") || strings.HasPrefix(ctx.ID, "lg-")
+	return legacyScopeReviewKindAllowed(facet, class, ledger)
+}
+
+func coldMemberMayBindProject(cm *entry.ColdClaimMember) bool {
+	if cm == nil {
+		return false
+	}
+	if cm.Fallback != nil {
+		for _, sc := range cm.Fallback.Scopes {
+			if sc.Kind == entry.ScopeProject {
+				return true
+			}
+		}
+		if cm.Fallback.Reach == entry.ReachProject {
+			return true
+		}
+	}
+	for _, g := range cm.Groups {
+		if g.K.R == entry.ReachProject {
+			return true
+		}
+		for _, sc := range g.K.Sc {
+			if sc.K == entry.ScopeProject {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // readMember reads one member's groups (see ClaimsMember.Entry and ColdSummary).
 func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupReading {
 	if m.Entry != nil {
 		return readEntryClaimsRaw(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
 	}
 	if m.ColdSummary != nil {
+		reviewAllowed := claimsScopeReviewAllowed(ctx)
 		ctx.ScopeEntry = nil
-		if ctx.EntryByID != nil {
+		if reviewAllowed && coldMemberMayBindProject(m.ColdSummary) && ctx.EntryByID != nil {
 			ctx.ScopeEntry = ctx.EntryByID(m.ColdSummary.MemberRefID())
 		}
 		return readColdClaimMember(m.ColdSummary, ctx, supersede, m.ColdSummaryResident)
@@ -1157,7 +1195,7 @@ func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupR
 	if m.Claims == nil || m.Claims.Rejected() || m.Claims.V < 1 || m.Claims.V > entry.ClaimsVersion || !m.Claims.GroupsWellFormed() {
 		return nil
 	}
-	if ctx.EntryByID != nil {
+	if ctx.EntryByID != nil && claimsScopeReviewAllowed(ctx) {
 		ctx.ScopeEntry = ctx.EntryByID(m.ID)
 	}
 	return readClaims(m.Claims, ctx, supersede).Groups
@@ -2891,10 +2929,20 @@ func placeSetKey(ps []Place) string {
 	return strings.Join(ks, "|")
 }
 
-// WirePlaceSignature identifies the final folded place decision, including
-// positive places, exclusions and re-inclusions, for exit-time deduplication.
-func WirePlaceSignature(w WireApplicability) string {
-	return fmt.Sprintf("%+v", w.Where)
+// ReadingPlaceSignature identifies the computed place constraints for
+// same-body exit dedup. Citation-only/unstated places deliberately do not
+// distinguish otherwise identical requirements.
+func ReadingPlaceSignature(r ClaimsReading) string {
+	var b strings.Builder
+	for _, g := range r.Groups {
+		p := g.App.Place
+		if p.Value != TriLimited && len(p.NotApplicableAt) == 0 && len(p.WidenedTo) == 0 && !p.ExcludeAll {
+			continue
+		}
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%t;", p.Value, placeSetKey(p.LimitedTo),
+			placeSetKey(p.NotApplicableAt), placeSetKey(p.WidenedTo), p.ExcludeAll)
+	}
+	return b.String()
 }
 
 func roleSetKey(rs []ActorRole) string {

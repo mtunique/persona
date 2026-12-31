@@ -785,7 +785,7 @@ func evidenceIsDirectUserWithHint(ev entry.Evidence, hint entry.SessionQuoteHint
 // stripping any "@<ruleset>" suffix before checking whether the daily prompt
 // version is at least n. History-channel suffixes are checked separately.
 func originVersionDailyAtLeast(originVersion string, n int) bool {
-	return schema.OriginVersionDailyAtLeast(originVersion, n)
+	return entry.OriginVersionDailyAtLeast(originVersion, n)
 }
 
 func originVersionIsHistoryChannel(originVersion string) bool {
