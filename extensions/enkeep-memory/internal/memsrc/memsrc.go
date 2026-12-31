@@ -5929,7 +5929,7 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 			}
 		}
 		blockProjectScopes := isGlobal || isGenericProj || (isRuntimeOrObjectScope && universalReading) ||
-			(!ledgerScopeUserOwned(r) && settle.SuppressLegacyProjectBinding("", "", "", true))
+			(!ledgerScopeUserOwned(r) && settle.SuppressLegacyProjectBinding("", "", r.Origin, true))
 		if blockProjectScopes {
 			projectScopeTags = nil
 		}

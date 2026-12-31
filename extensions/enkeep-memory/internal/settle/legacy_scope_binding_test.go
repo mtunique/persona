@@ -24,7 +24,7 @@ func TestLegacyProjectBindingReviewKinds(t *testing.T) {
 	}{
 		{name: "interaction-old", facet: string(entry.Interaction), origin: "daily/20@rules/5"},
 		{name: "universal-old", facet: string(entry.Judgement), class: entry.ClassUniversalContract, origin: "consolidate/2"},
-		{name: "ledger", ledger: true},
+		{name: "ledger", ledger: true, origin: "extracted"},
 		{name: "missing-origin-preserved", facet: string(entry.Interaction), wantLimited: true},
 		{name: "new-extraction-preserved", facet: string(entry.Interaction), origin: "daily/21@rules/5", wantLimited: true},
 		{name: "ops-runbook-preserved", facet: string(entry.Judgement), class: entry.ClassOpsRunbook, origin: "daily/18@rules/5", wantLimited: true},
@@ -105,6 +105,7 @@ func TestColdMemberClassificationControlsProjectBinding(t *testing.T) {
 		t.Fatalf("missing member classification must preserve binding: %+v", groups)
 	}
 	ctx.ID = "lr-synthetic"
+	ctx.ScopeOriginVersion = "extracted"
 	groups = readMember(ClaimsMember{ColdSummary: cm}, ctx, ClaimsSupersession)
 	if len(groups) != 1 || groups[0].App.Place.Value == TriLimited {
 		t.Fatalf("ledger carrier was not reviewed: %+v", groups)

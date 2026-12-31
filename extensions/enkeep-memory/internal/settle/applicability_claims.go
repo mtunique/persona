@@ -97,6 +97,8 @@ type ClaimsContext struct {
 	ScopeEntry *entry.Entry `json:"-"`
 	// ScopeUserOwned preserves an explicit user-edited/confirmed ledger carrier.
 	ScopeUserOwned bool `json:"-"`
+	// ScopeOriginVersion carries a ledger origin when no backing entry is available.
+	ScopeOriginVersion string `json:"-"`
 }
 
 func ctxEntryPersonFact(ctx ClaimsContext, e *entry.Entry) bool {
@@ -501,7 +503,7 @@ func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
 			Era:          p.Era,
 		})
 	}
-	bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID, ctx.ScopeUserOwned)
+	bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID, ctx.ScopeOriginVersion, ctx.ScopeUserOwned)
 	return in
 }
 
@@ -1241,7 +1243,7 @@ func readColdClaimMember(cm *entry.ColdClaimMember, ctx ClaimsContext, supersede
 			MainSpaceNameSet:    ctx.MainSpaceNameSet,
 			Corrections:         allEvents(ctx.Corrections),
 		}
-		bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID, ctx.ScopeUserOwned)
+		bindClaimsScopeProvenance(&in, ctx.ScopeEntry, ctx.ID, ctx.ScopeOriginVersion, ctx.ScopeUserOwned)
 		out = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
 	} else if len(cm.Groups) > 0 {
 		ensureClaimsContextSets(&ctx)

@@ -705,6 +705,7 @@ func ledgerItemToExitItemWithSource(st *store.State, id, lane, prefix string, r 
 
 func ledgerItemToExitItemWithResolvedSource(st *store.State, id, lane, prefix string, r entry.ResidentLedgerItem, coveredIDs []string, ctx settle.ClaimsContext, effSrc *exitline.ClaimsSource) exitline.Item {
 	ctx.ScopeUserOwned = ctx.ScopeUserOwned || ledgerScopeUserOwned(r)
+	ctx.ScopeOriginVersion = r.Origin
 	body := r.CanonicalText()
 	item := exitline.Item{
 		ID:                   id,

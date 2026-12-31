@@ -469,7 +469,7 @@ func SuppressLegacyProjectBinding(facet, memoryClass, originVersion string, ledg
 		return false
 	}
 	if ledger {
-		return true
+		return originVersion == "extracted" || originVersion == "corroborated_clue"
 	}
 	return originVersion != "" && !entry.OriginVersionDailyAtLeast(originVersion, 21)
 }
@@ -488,9 +488,12 @@ func bindEntryScopeProvenance(in *ApplicabilityInput, e *entry.Entry) {
 	in.ScopeUserOwned = e.User != nil
 }
 
-func bindClaimsScopeProvenance(in *ApplicabilityInput, e *entry.Entry, carrierID string, userOwned bool) {
+func bindClaimsScopeProvenance(in *ApplicabilityInput, e *entry.Entry, carrierID, ledgerOrigin string, userOwned bool) {
 	bindEntryScopeProvenance(in, e)
 	in.ScopeLedger = strings.HasPrefix(carrierID, "lr-") || strings.HasPrefix(carrierID, "lg-")
+	if e == nil {
+		in.ScopeOriginVersion = ledgerOrigin
+	}
 	in.ScopeUserOwned = in.ScopeUserOwned || userOwned
 }
 
