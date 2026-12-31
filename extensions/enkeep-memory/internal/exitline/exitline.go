@@ -348,6 +348,7 @@ func ClaimsContextForEntry(e *entry.Entry, base settle.ClaimsContext) settle.Cla
 	if ctx.Seed == nil {
 		ctx.Seed = e.Seed
 	}
+	ctx.ScopeEntry = e
 	return ctx
 }
 

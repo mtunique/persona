@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -20,5 +22,29 @@ func TestScopeSaveReloadProbe(t *testing.T) {
 	st.ForEachEntryEvidence(func(*entry.Entry, []entry.Evidence) {})
 	if err := st.Save(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestScopeReadingProbe(t *testing.T) {
+	dir, id := os.Getenv("SCOPE_SNAPSHOT_DIR"), os.Getenv("SCOPE_ENTRY_ID")
+	if dir == "" || id == "" {
+		t.Skip("diagnostic reading probe")
+	}
+	st, err := store.OpenWithOptions(dir, serveStoreOpenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := store.EntryLookup(st)
+	e := lookup(id)
+	if e == nil {
+		t.Fatalf("entry %s not found", id)
+	}
+	src := &exitline.ClaimsSource{Mode: "on", Lookup: lookup, HotLookup: store.HotEntryLookup(st)}
+	res := exitline.ReadingFromEntriesResolved(src, id, []*entry.Entry{e}, settle.ClaimsContext{})
+	t.Logf("entry facet=%q class=%q origin=%q user=%v members=%d", e.Facet, e.EffectiveMemoryClass(), e.OriginVersion, e.User != nil, len(e.Members))
+	for _, g := range res.Reading.Groups {
+		t.Logf("group=%s facet=%q class=%q origin=%q ledger=%v user=%v place=%s basis=%v",
+			g.Group.ID, g.Input.ScopeFacet, g.Input.ScopeMemoryClass, g.Input.ScopeOriginVersion,
+			g.Input.ScopeLedger, g.Input.ScopeUserOwned, g.App.Place.Value, g.App.Place.Basis)
 	}
 }
