@@ -581,6 +581,15 @@ func (c *Curator) runFastDay(ctx context.Context, now time.Time, day, today stri
 		slices.Sort(touchedIDs)
 		for _, id := range touchedIDs {
 			e := stageSt.S.Entries[id].Clone()
+			lineage := store.CheckOwnerRestatement(stageSt.S, e, id, c.wrongLineageTombstones(true), c.loc())
+			if lineage.Blocked {
+				c.logf("fast_wrong_lineage_blocked reason=%s", lineage.Reason)
+				continue
+			}
+			if lineage.NewID != "" {
+				e.Evidence = lineage.Evidence
+				e.ID = lineage.NewID
+			}
 			isPending := fastEntryIsVerifiedRequirement(stageSt.S, u.Ref, day, e)
 			if isPending {
 				entry.SetFastHot(e, day)

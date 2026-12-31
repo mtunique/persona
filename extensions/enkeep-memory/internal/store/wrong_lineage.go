@@ -58,7 +58,9 @@ func (s *State) EventWrongLineages(ev LiveDeltaEvent) []entry.LineageTombstone {
 	specs := []entry.LineageTombstone{ev.LineageTombstone()}
 	for _, raw := range ev.TargetIDs {
 		if e := s.Entries[stripDeltaIDPrefix(raw)]; e != nil {
-			specs = addUniqueTombstone(specs, WrongLineageForEntry(e))
+			spec := WrongLineageForEntry(e)
+			spec.MarkedAt = strings.TrimSpace(ev.At)
+			specs = addUniqueTombstone(specs, spec)
 		}
 	}
 	return specs

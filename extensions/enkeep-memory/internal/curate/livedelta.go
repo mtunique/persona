@@ -127,18 +127,24 @@ func (c *Curator) EffectiveState(base *store.State) (*store.State, []entry.Linea
 	return c.St.LiveDelta().OverlayState(base)
 }
 
-// wrongLineageBlocks checks persisted corrections and, for ordinary writes,
-// corrections that arrived while the primary store was busy.
-func (c *Curator) wrongLineageBlocks(e *entry.Entry, id string, includePending bool) bool {
-	if store.IsEntrySuppressedByTombstones(e, id, c.St.S.WrongLineages) {
-		return true
-	}
+func (c *Curator) wrongLineageTombstones(includePending bool) []entry.LineageTombstone {
+	tombstones := slices.Clone(c.St.S.WrongLineages)
 	if includePending {
 		if snap := c.St.LiveDelta().Snapshot(); snap != nil {
-			return store.IsEntrySuppressedByTombstones(e, id, snap.ActiveTombstones)
+			tombstones = append(tombstones, snap.ActiveTombstones...)
 		}
 	}
-	return false
+	return tombstones
+}
+
+// wrongLineageDecision checks persisted corrections and, for ordinary writes,
+// corrections that arrived while the primary store was busy.
+func (c *Curator) wrongLineageDecision(e *entry.Entry, id string, includePending bool) store.OwnerRestatementDecision {
+	decision := store.CheckOwnerRestatement(c.St.S, e, id, c.wrongLineageTombstones(includePending), c.loc())
+	if decision.Blocked || decision.Reason != "" {
+		c.logf("wrong_lineage decision blocked=%v reason=%s", decision.Blocked, decision.Reason)
+	}
+	return decision
 }
 
 func (c *Curator) nextEpochLocked(stateEpoch uint64) uint64 {
@@ -794,7 +800,7 @@ func (c *Curator) applyLiveDeltaRestoreLocked(ev store.LiveDeltaEvent) error {
 			})
 			changed = true
 		}
-		if markedWrong(e) && !c.wrongLineageBlocks(e, id, false) {
+		if markedWrong(e) && !store.IsEntrySuppressedByTombstones(e, id, c.St.S.WrongLineages) {
 			e = c.mutateEntry(id)
 			changed = e.RestoreWrong(verdict) || changed
 		}
@@ -843,8 +849,9 @@ func (c *Curator) applyLiveDeltaFastObserveLocked(ev store.LiveDeltaEvent, activ
 		id = EntryID(cand.Facet, cand.Grain, cand.Text, cand.Person)
 		cand.ID = id
 	}
-	// Strictly check tombstones before writing so a marked-wrong or deleted entry NEVER resurrects.
-	if store.IsEntrySuppressedByTombstones(cand, id, activeTS) {
+	// The enqueue path already filtered evidence and assigned the restatement ID;
+	// only verify the entry remains valid against the ordered active tombstones.
+	if store.IsCurrentLineageBlocked(cand, id, activeTS) {
 		return false
 	}
 	if tombstoned(c.St.S, cand.Facet, cand.Text, cand.Person) {

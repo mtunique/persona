@@ -912,7 +912,7 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 				out.RememberWrongLineage(spec)
 			}
 			for id, e := range out.Entries {
-				if e != nil && IsEntrySuppressedByTombstones(e, id, specs) {
+				if e != nil && IsCurrentLineageBlocked(e, id, specs) {
 					mutableEntry(id).MarkWrong(entry.Verdict{Mark: "wrong", At: ev.At, By: by, Note: ev.Reason})
 				}
 			}
@@ -965,7 +965,7 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 				continue
 			}
 			cand := ev.Entry.Clone()
-			if IsEntrySuppressedByTombstones(cand, cand.ID, out.WrongLineages) || IsEntrySuppressedByTombstones(cand, cand.ID, activeTS) {
+			if IsCurrentLineageBlocked(cand, cand.ID, slices.Concat(out.WrongLineages, activeTS)) {
 				continue
 			}
 			origEvLen := len(cand.Evidence)
@@ -1328,10 +1328,10 @@ func MergeLineageTombstones(base, added, restored []entry.LineageTombstone) []en
 	return out
 }
 
-// IsEntrySuppressedByTombstones reports whether entry e (or id) matches any active lineage tombstone.
-func IsEntrySuppressedByTombstones(e *entry.Entry, id string, tombstones []entry.LineageTombstone) bool {
+// matchingTombstones returns the active lineage records matching entry e (or id).
+func matchingTombstones(e *entry.Entry, id string, tombstones []entry.LineageTombstone) []entry.LineageTombstone {
 	if len(tombstones) == 0 {
-		return false
+		return nil
 	}
 	ids := make([]string, 0, 4)
 	if id = stripDeltaIDPrefix(id); id != "" {
@@ -1357,26 +1357,34 @@ func IsEntrySuppressedByTombstones(e *entry.Entry, id string, tombstones []entry
 			shownQ = norm.Q(shown)
 		}
 	}
+	var matched []entry.LineageTombstone
 	for _, ts := range tombstones {
 		if ts.MatchesLineage(ledgerRef, ids) {
-			return true
+			matched = append(matched, ts)
+			continue
 		}
 		if ts.TextFingerprint != "" {
 			fp := norm.Q(ts.TextFingerprint)
 			if fp != "" && ((textQ != "" && textQ == fp) || (shownQ != "" && shownQ == fp)) {
-				return true
+				matched = append(matched, ts)
+				continue
 			}
 			if e != nil && ts.NearScope != "" {
 				if scope == "" {
 					scope = EntryObjectScope(e)
 				}
 				if scope == ts.NearScope && (nearWrongText(fp, textQ) || (shownQ != textQ && nearWrongText(fp, shownQ))) {
-					return true
+					matched = append(matched, ts)
 				}
 			}
 		}
 	}
-	return false
+	return matched
+}
+
+// IsEntrySuppressedByTombstones reports whether entry e (or id) matches any active lineage tombstone.
+func IsEntrySuppressedByTombstones(e *entry.Entry, id string, tombstones []entry.LineageTombstone) bool {
+	return len(matchingTombstones(e, id, tombstones)) > 0
 }
 
 func computeEffectiveTombstones(events []LiveDeltaEvent, applied map[string]string) (active, restored []entry.LineageTombstone) {

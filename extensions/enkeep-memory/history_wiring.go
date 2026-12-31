@@ -287,8 +287,8 @@ func (s *historyStateSink) CommitHistoryUnit(_ context.Context, p *history.UnitP
 		if e == nil || len(e.Evidence) == 0 {
 			continue
 		}
-		if store.IsEntrySuppressedByTombstones(e, e.ID, st.S.WrongLineages) ||
-			store.IsEntrySuppressedByTombstones(e, e.ID, pendingTombstones) {
+		if store.IsCurrentLineageBlocked(e, e.ID, st.S.WrongLineages) ||
+			store.IsCurrentLineageBlocked(e, e.ID, pendingTombstones) {
 			continue
 		}
 		candidates = append(candidates, e)
@@ -303,8 +303,8 @@ func (s *historyStateSink) CommitHistoryUnit(_ context.Context, p *history.UnitP
 			return false
 		}
 		return history.IsProtectedHistoryEntry(cand) ||
-			store.IsEntrySuppressedByTombstones(cand, cand.ID, st.S.WrongLineages) ||
-			store.IsEntrySuppressedByTombstones(cand, cand.ID, pendingTombstones)
+			store.IsCurrentLineageBlocked(cand, cand.ID, st.S.WrongLineages) ||
+			store.IsCurrentLineageBlocked(cand, cand.ID, pendingTombstones)
 	}
 
 	// Build exact-ID and cross-ID protection lookups across hot and cold entries

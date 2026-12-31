@@ -2275,8 +2275,11 @@ func entryTombstoned(st *store.State, e *entry.Entry, excluded excludedContactSe
 	if len(tombstones) == 0 || e == nil {
 		return false
 	}
-	if store.IsEntrySuppressedByTombstones(e, e.ID, tombstones) {
+	if store.IsCurrentLineageBlocked(e, e.ID, tombstones) {
 		return true
+	}
+	if store.IsReleasedRestatement(e, e.ID, tombstones) {
+		return false
 	}
 	return matchesAnyLineageTombstone(e.LedgerRef, evidenceIDs(st, e, excluded), entryTexts(e), tombstones)
 }

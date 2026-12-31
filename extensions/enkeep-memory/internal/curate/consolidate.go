@@ -962,9 +962,13 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		Person: a.Person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
 		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
-		Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}
-	if c.wrongLineageBlocks(class, EntryID(class.Facet, class.Grain, class.Text, class.Person), true) {
+		Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}, Evidence: c.St.S.EntryEvidence(a)}
+	decision := c.wrongLineageDecision(class, EntryID(class.Facet, class.Grain, class.Text, class.Person), true)
+	if decision.Blocked {
 		return
+	}
+	if decision.NewID != "" {
+		class.ID = decision.NewID
 	}
 	k := c.create(class, run.ID)
 	if markedWrong(k) || k.Deleted { // the action says word for word what was marked wrong: it stands alone, marked
@@ -1006,10 +1010,15 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 		return
 	}
 	probe := &entry.Entry{Facet: a.Facet, Grain: entry.Class, Text: text, Person: person, Domain: a.Domain,
-		OriginSpace: a.OriginSpace, Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Scopes: a.Scopes, ScopeDefaulted: a.ScopeDefaulted}
-	if c.wrongLineageBlocks(probe, EntryID(probe.Facet, probe.Grain, probe.Text, probe.Person), true) {
+		OriginSpace: a.OriginSpace, Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Scopes: a.Scopes,
+		ScopeDefaulted: a.ScopeDefaulted, Evidence: c.St.S.EntryEvidence(a)}
+	decision := c.wrongLineageDecision(probe, EntryID(probe.Facet, probe.Grain, probe.Text, probe.Person), true)
+	if decision.Blocked {
 		run.Counts["consolidate_tombstoned"]++
 		return
+	}
+	if decision.NewID != "" {
+		probe.ID = decision.NewID
 	}
 	if same := c.sameClass(a, text, n); same != nil {
 		if !slices.Contains(same.Flags, flagAutoMerged) {
@@ -1032,7 +1041,7 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 		typ = a.Type
 	}
 	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobalInState(s, a)})
-	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: typ, Text: text, Situation: strings.TrimSpace(n.Situation),
+	k := c.create(&entry.Entry{ID: probe.ID, Facet: a.Facet, Grain: entry.Class, Type: typ, Text: text, Situation: strings.TrimSpace(n.Situation),
 		Choice: strings.TrimSpace(n.Choice), Rejected: strings.TrimSpace(n.Rejected), Why: strings.TrimSpace(n.Why),
 		Exception: strings.TrimSpace(n.Exception), Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Pitfall: a.Pitfall, Fix: a.Fix,
 		WorkflowKind: a.WorkflowKind, TaskType: a.TaskType, TaskHint: a.TaskHint,

@@ -336,8 +336,15 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 	}
 	// Check un-drained LiveDelta tombstones BEFORE creating or incrementing an entry so
 	// concurrent mark_wrong events arriving while Daily/Weekly runs never get resurrected.
-	if c.wrongLineageBlocks(e, id, checkLiveDelta) {
+	lineageDecision := c.wrongLineageDecision(e, id, checkLiveDelta)
+	if lineageDecision.Blocked {
 		return ""
+	}
+	restatement := lineageDecision.NewID != ""
+	if restatement {
+		e.Evidence = lineageDecision.Evidence
+		id = lineageDecision.NewID
+		e.ID = id
 	}
 	now := c.stamp()
 	day := ""
@@ -350,7 +357,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 			if coldOld.Deleted || (!coldOld.Live() && !isExpiredRetired(coldOld)) {
 				return ""
 			}
-			if c.wrongLineageBlocks(coldOld, id, checkLiveDelta) {
+			if store.IsCurrentLineageBlocked(coldOld, id, c.wrongLineageTombstones(checkLiveDelta)) {
 				return ""
 			}
 			store.InternEntry(coldOld)
@@ -360,13 +367,13 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 	}
 	if old != nil {
 		if old.Deleted || !old.Live() {
-			if isExpiredRetired(old) && !c.wrongLineageBlocks(old, id, checkLiveDelta) {
+			if isExpiredRetired(old) && !store.IsCurrentLineageBlocked(old, id, c.wrongLineageTombstones(checkLiveDelta)) {
 				old = c.mutateEntry(id)
 				c.recordExpiredRetiredSightingWithOpts(old, e, now, run, opts)
 			}
 			return ""
 		}
-		if c.wrongLineageBlocks(old, id, checkLiveDelta) {
+		if store.IsCurrentLineageBlocked(old, id, c.wrongLineageTombstones(checkLiveDelta)) {
 			return ""
 		}
 		old = c.mutateEntry(id)
@@ -380,8 +387,8 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 	if diagnosticKey == "" {
 		twin = overlapTwin(s, e)
 	}
-	if old := twin; old != nil {
-		if c.wrongLineageBlocks(old, old.ID, checkLiveDelta) {
+	if old := twin; old != nil && !restatement {
+		if store.IsCurrentLineageBlocked(old, old.ID, c.wrongLineageTombstones(checkLiveDelta)) {
 			return ""
 		}
 		// The same observation from the next part of a long unit (daily/16 parts overlap): one more sighting of it.
@@ -393,6 +400,12 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 		return old.ID
 	}
 	e.ID = id
+	if restatement {
+		e.First, e.Last, e.Count = "", "", 0
+		if day != "" && entry.KindOf(e) == entry.KindRules {
+			entry.SetFastHot(e, day)
+		}
+	}
 	if e.Status == entry.Stable && s.NeedsCorroboration(e, len(HistoryFreeOccurrences(e))) {
 		e.Status = entry.Candidate
 	}
@@ -2046,7 +2059,9 @@ func (c *Curator) create(e *entry.Entry, run string) *entry.Entry {
 	if e.Origin == "" {
 		e.Origin = entry.Behavior
 	}
-	e.ID = EntryID(e.Facet, e.Grain, e.Text, e.Person)
+	if e.ID == "" {
+		e.ID = EntryID(e.Facet, e.Grain, e.Text, e.Person)
+	}
 	if old := s.Entries[e.ID]; old != nil {
 		return old
 	}

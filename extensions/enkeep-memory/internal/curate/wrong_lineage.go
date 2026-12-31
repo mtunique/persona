@@ -28,12 +28,15 @@ func (c *Curator) retireWrongLineages(specs []entry.LineageTombstone, v entry.Ve
 	}
 	s := c.St.S
 	for _, ts := range specs {
-		ts.MarkedAt, ts.MarkedBy, ts.Reason = v.At, v.By, v.Note
+		if ts.MarkedAt == "" {
+			ts.MarkedAt = v.At
+		}
+		ts.MarkedBy, ts.Reason = v.By, v.Note
 		s.RememberWrongLineage(ts)
 	}
 	for _, id := range sortedKeys(s.Entries) {
 		e := s.Entries[id]
-		if e == nil || (markedWrong(e) && e.Status == entry.Retired) || !store.IsEntrySuppressedByTombstones(e, id, specs) {
+		if e == nil || (markedWrong(e) && e.Status == entry.Retired) || !store.IsCurrentLineageBlocked(e, id, specs) {
 			continue
 		}
 		e = c.mutateEntry(id)
@@ -50,7 +53,11 @@ func (c *Curator) retireLegacyWrongLineages() error {
 	var specs []entry.LineageTombstone
 	for _, id := range sortedKeys(c.St.S.Entries) {
 		if e := c.St.S.Entries[id]; e != nil && e.Status != entry.Retired && markedWrong(e) {
-			specs = append(specs, store.WrongLineageForEntry(e))
+			spec := store.WrongLineageForEntry(e)
+			if n := len(e.Verdicts); n > 0 {
+				spec.MarkedAt = e.Verdicts[n-1].At
+			}
+			specs = append(specs, spec)
 		}
 	}
 	if len(specs) == 0 {
