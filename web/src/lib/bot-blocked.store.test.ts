@@ -12,7 +12,7 @@ import { answerCard } from "./card-answer";
 import { createBotChat, unconfirmedBotChat } from "./bot-chats";
 import { untilDelivered } from "./ops";
 import { entryReason, keepFailed, outboxEntry, outboxKey, retryOutboxEntry } from "./outbox";
-import { connect, getState, reset, setOutbox } from "./store";
+import { applyCompleteSessions, connect, getState, reset, setOutbox } from "./store";
 import type { AgentSession } from "./agents";
 import type { Interaction, Session } from "./types";
 
@@ -191,4 +191,15 @@ describe("a card that comes without a bot", () => {
     expect(seen().bot).toMatchObject({ name: "Helper", blocked: true });
     expect(sent.filter((path) => path.endsWith("/resolve"))).toHaveLength(1);
   });
+});
+
+it("counts a waiting card of a blocked bot though the last row of its chat says that a rule hides it, as other cards are not", async () => {
+  const { directoryVisibleCards } = await import("./sessions");
+  const push = (interaction: object) => Socket.last.push({ type: "interaction", interaction });
+  // read just as the rule was set: the row is on its way out, and says that a rule is about its folder
+  applyCompleteSessions([chat("side", { hidden_by_directory: true }), chat("plain", { hidden_by_directory: true, bot: undefined })]);
+  push({ ...card, id: "ix 3", session_id: "plain", bot: undefined });
+  expect(directoryVisibleCards(getState().interactions).map((ix) => ix.id)).toEqual([]); // a rule that hides
+  push({ ...card, terminal_only: true, answer_in: "orca", bot: { ...bot, blocked: true } });
+  expect(directoryVisibleCards(getState().interactions).map((ix) => ix.id)).toEqual(["ix 1"]);
 });
