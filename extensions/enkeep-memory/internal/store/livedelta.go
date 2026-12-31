@@ -933,16 +933,15 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 				removed = append(removed, out.ClearWrongLineages(spec)...)
 			}
 			for id, e := range out.Entries {
-				if e != nil && IsEntrySuppressedByTombstones(e, id, removed) &&
-					!IsCurrentLineageBlocked(e, id, out.WrongLineages) &&
-					RestatementSuccessor(e, removed, out.Entries) == "" {
+				if e != nil && len(MatchingTombstones(e, id, removed)) > 0 &&
+					!IsCurrentLineageBlocked(e, id, out.WrongLineages) {
 					mutableEntry(id).RestoreWrong(verdict)
 				}
 			}
 			restoreEntry := func(id string) {
 				if e := mutableEntry(id); e != nil {
 					e.Deleted = false
-					if !IsEntrySuppressedByTombstones(e, id, out.WrongLineages) {
+					if len(MatchingTombstones(e, id, out.WrongLineages)) == 0 {
 						e.RestoreWrong(verdict)
 					}
 					e.Updated = ev.At
@@ -1330,7 +1329,7 @@ func MergeLineageTombstones(base, added, restored []entry.LineageTombstone) []en
 }
 
 // matchingTombstones returns the active lineage records matching entry e (or id).
-func matchingTombstones(e *entry.Entry, id string, tombstones []entry.LineageTombstone) []entry.LineageTombstone {
+func MatchingTombstones(e *entry.Entry, id string, tombstones []entry.LineageTombstone) []entry.LineageTombstone {
 	if len(tombstones) == 0 {
 		return nil
 	}
@@ -1385,7 +1384,7 @@ func matchingTombstones(e *entry.Entry, id string, tombstones []entry.LineageTom
 
 // IsEntrySuppressedByTombstones reports whether entry e (or id) matches any active lineage tombstone.
 func IsEntrySuppressedByTombstones(e *entry.Entry, id string, tombstones []entry.LineageTombstone) bool {
-	return len(matchingTombstones(e, id, tombstones)) > 0
+	return len(MatchingTombstones(e, id, tombstones)) > 0
 }
 
 func computeEffectiveTombstones(events []LiveDeltaEvent, applied map[string]string) (active, restored []entry.LineageTombstone) {
@@ -1411,20 +1410,9 @@ func computeEffectiveTombstones(events []LiveDeltaEvent, applied map[string]stri
 	return active, restored
 }
 
-func tombstonesOverlap(a, b entry.LineageTombstone) bool {
-	if a.Empty() || b.Empty() {
-		return false
-	}
-	if a.MatchesLineage(b.LedgerRef, b.EvidenceIDs) || b.MatchesLineage(a.LedgerRef, a.EvidenceIDs) {
-		return true
-	}
-	fa, fb := norm.Q(a.TextFingerprint), norm.Q(b.TextFingerprint)
-	return fa != "" && fb != "" && (fa == fb || (a.NearScope != "" && a.NearScope == b.NearScope && nearWrongText(fa, fb)))
-}
-
 func matchesAnyTombstone(ts entry.LineageTombstone, list []entry.LineageTombstone) bool {
 	for _, other := range list {
-		if tombstonesOverlap(ts, other) {
+		if ts.MatchesLineage(other.LedgerRef, other.EvidenceIDs) || other.MatchesLineage(ts.LedgerRef, ts.EvidenceIDs) {
 			return true
 		}
 	}
@@ -1436,7 +1424,7 @@ func removeMatchingTombstones(list []entry.LineageTombstone, target entry.Lineag
 		return list
 	}
 	return slices.DeleteFunc(list, func(ts entry.LineageTombstone) bool {
-		return tombstonesOverlap(ts, target)
+		return ts.MatchesLineage(target.LedgerRef, target.EvidenceIDs) || target.MatchesLineage(ts.LedgerRef, ts.EvidenceIDs)
 	})
 }
 

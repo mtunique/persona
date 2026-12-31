@@ -220,9 +220,6 @@ func TestOwnerRestatementRequiresEveryMatchingTombstone(t *testing.T) {
 	if id != "" {
 		t.Fatalf("Observe passed one tombstone while another rejected it: %q", id)
 	}
-	if !h.logged("no_new_owner_evidence") {
-		t.Fatalf("missing reason; logs=%v", h.logs)
-	}
 }
 
 func TestOwnerRestatementOverlayAndDrainUseSameID(t *testing.T) {

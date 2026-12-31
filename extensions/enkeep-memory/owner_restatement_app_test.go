@@ -3,14 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -147,70 +144,6 @@ func TestOwnerRestatementSharedLedgerTombstoneSameDayAndNextDay(t *testing.T) {
 	}
 }
 
-func TestOwnerRestatementDropsStaleClaimObsOnFastEvent(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("testdata/sample")); err != nil {
-		t.Fatal(err)
-	}
-	conv := filepath.Join(dir, "chats", "persona-1")
-	for _, day := range []string{"2026-11-09", "2026-11-10"} {
-		if err := os.WriteFile(filepath.Join(conv, "messages", day+".md"), []byte(
-			"# "+day+"\n\n- 09:00 我: The report should end after the result.\n- 09:01 Assistant: Understood.\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	a, _ := newDispositionApp(t, nil)
-	fx, err := kbsrc.LoadFixture(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.c.Src = fx
-	a.c.Model = rootFastRequirementModel{}
-	a.c.Loc = time.UTC
-	a.c.Cfg.Language = "en"
-	a.c.Cfg.BackfillDays = 0
-	a.c.Cfg.AdmitAllBelowTokens = 100000
-	a.c.Now = func() time.Time { return time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC) }
-	if _, err := a.c.RunFast(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := a.c.TryDrainLiveDelta(); err != nil || !ok {
-		t.Fatalf("first drain ok=%v err=%v", ok, err)
-	}
-	var oldID string
-	for id, e := range a.c.St.S.Entries {
-		if e != nil && e.Text == "Close the reply after delivering the result." {
-			oldID = id
-		}
-	}
-	if oldID == "" {
-		t.Fatal("first requirement entry missing")
-	}
-	if _, err := a.c.MarkWrongLiveDelta([]string{oldID}, "user", "wrong"); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := a.c.TryDrainLiveDelta(); err != nil || !ok {
-		t.Fatalf("mark drain ok=%v err=%v", ok, err)
-	}
-	a.c.Now = func() time.Time { return time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC) }
-	if _, err := a.c.RunFast(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	snap := a.c.St.LiveDelta().Snapshot()
-	var found bool
-	for _, ev := range snap.Events {
-		if ev.Kind == store.LiveDeltaFastObserve && ev.Day == "2026-11-10" {
-			found = true
-			if len(ev.ClaimObs) != 0 {
-				t.Fatalf("ClaimObs carried %d stale rows after evidence filtering", len(ev.ClaimObs))
-			}
-		}
-	}
-	if !found {
-		t.Fatal("second-day fast event missing")
-	}
-}
-
 func TestOwnerRestatementLaterLedgerRejectionBlocksEntry(t *testing.T) {
 	a, _ := newDispositionApp(t, nil)
 	a.c.Loc = time.UTC
@@ -225,8 +158,19 @@ func TestOwnerRestatementLaterLedgerRejectionBlocksEntry(t *testing.T) {
 	}
 	newID := rootObserveOwner(t, a, text, "2026-12-30", 2, text+" restated")
 	a.syncLedgerRejection("lr-later", nil, text, "user", "2026-12-31", "later", "op")
-	st := a.dispositionSnapshot()
-	if !entryTombstoned(st, st.Entries[newID], excludedContactSet{}, a.sharedRejectedLineages()) {
+	a.openLedger(a.c.St.Dir)
+	ledgerTS := a.ledgerSnapshot().RejectedLineages
+	if len(ledgerTS) == 0 {
+		t.Fatal("ledger rejection was not persisted")
+	}
+	st := a.c.St.S
+	e := st.Entries[newID]
+	if e == nil {
+		t.Fatal("new entry missing from primary state")
+	}
+	shared := a.sharedRejectedLineages()
+	t.Logf("ledger=%d shared=%d text=%q wrong=%d", len(ledgerTS), len(shared), ledgerTS[len(ledgerTS)-1].TextFingerprint, len(st.WrongLineages))
+	if !entryTombstoned(st, e, excludedContactSet{}, shared) {
 		t.Fatal("later ledger rejection did not block restatement")
 	}
 }

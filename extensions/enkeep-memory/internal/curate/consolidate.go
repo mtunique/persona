@@ -965,7 +965,7 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}
 	probe := class
 	probe.Evidence = c.St.S.EntryEvidence(a)
-	decision := c.wrongLineageDecision(&probe, EntryID(probe.Facet, probe.Grain, probe.Text, probe.Person), true)
+	decision := c.wrongLineageDecision(probe, EntryID(probe.Facet, probe.Grain, probe.Text, probe.Person), true)
 	if decision.Blocked {
 		return
 	}

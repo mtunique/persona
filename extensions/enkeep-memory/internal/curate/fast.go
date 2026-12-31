@@ -583,7 +583,7 @@ func (c *Curator) runFastDay(ctx context.Context, now time.Time, day, today stri
 			e := stageSt.S.Entries[id].Clone()
 			lineage := store.CheckOwnerRestatement(stageSt.S, e, id, c.wrongLineageTombstones(true), c.loc())
 			if lineage.Blocked {
-				c.logf("fast_wrong_lineage_blocked reason=%s", lineage.Reason)
+				c.logf("fast_wrong_lineage_blocked")
 				continue
 			}
 			if lineage.NewID != "" {

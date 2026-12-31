@@ -421,7 +421,6 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	if err != nil || tz == "" {
 		loc = time.Local
 	}
-	st.S.Loc = loc
 	a.hub = hub
 	a.dataDir = info.DataDir
 	a.hubLoc = time.Local // clearing timezone falls back to the hub, never the old override

@@ -86,9 +86,12 @@ func (c *Curator) restoreWrongLineages(specs []entry.LineageTombstone, v entry.V
 			store.IsCurrentLineageBlocked(e, id, s.WrongLineages) {
 			continue
 		}
-		if successor := store.RestatementSuccessor(e, removed, s.Entries); successor != "" {
-			_ = c.Merge(id, successor, "restored wrong lineage merged into restatement", "restore")
-			continue
+		for _, ts := range store.MatchingTombstones(e, e.ID, removed) {
+			want := store.RestatementID(store.LineageStableKey(ts), ts.MarkedAt, string(e.Grain))
+			if r := s.Entries[want]; r != nil && r.Live() {
+				_ = c.Merge(id, want, "restored wrong lineage merged into restatement", "restore")
+				continue
+			}
 		}
 		e = c.mutateEntry(id)
 		if e.RestoreWrong(v) {

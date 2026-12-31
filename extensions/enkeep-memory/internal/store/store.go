@@ -536,7 +536,6 @@ type State struct {
 	// tests to count on-demand cold lookups and full cold-segment stream scans.
 	// They are never serialized and never affect returned entries.
 	ColdLookupHook func(id string) `json:"-"`
-	Loc            *time.Location `json:"-"`
 	ColdScanHook   func()          `json:"-"`
 	// ColdStreamHook is called once when a full sequential cold-entries stream starts. It lets tests and
 	// diagnostics distinguish repeated corpus scans from indexed point lookups; it is never serialized.
