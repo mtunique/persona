@@ -138,10 +138,41 @@ var (
 )
 
 // GatewayErrorMessage returns a sanitized, single-line summary (at most 120 runes) of the structured JSON
-// error.message field from a failed HTTP answer. Non-JSON response bodies and errors without a structured
-// JSON envelope return "" so raw provider bodies never leak (#18514). API keys and custom header values are
-// already redacted in newHTTPError/redactError; common credential patterns are additionally scrubbed here.
+// error.message field from a failed HTTP answer or from an in-stream error after the 200. Non-JSON response bodies
+// and errors without a structured JSON envelope return "" so raw provider bodies never leak (#18514). API keys and
+// custom header values are already redacted in newHTTPError/redactError; common credential patterns are
+// additionally scrubbed here. This is the evidence path for cooldown matching and owner notices only: it can carry
+// upstream stream text, so callers that write to logs use GatewayHTTPErrorMessage or ai.LogReason instead (#51042).
 func GatewayErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	var message string
+	var h *httpError
+	if errors.As(err, &h) {
+		if !h.envelope {
+			return ""
+		}
+		message = h.message
+	} else {
+		var text *streamFailureText
+		var failure *streamFailure
+		switch {
+		case errors.As(err, &text):
+			message = text.msg
+		case errors.As(err, &failure):
+			message = failure.msg
+		default:
+			return ""
+		}
+	}
+	return clipGatewayErrorMessage(message)
+}
+
+// GatewayHTTPErrorMessage is GatewayErrorMessage restricted to a failed HTTP answer's structured JSON envelope.
+// In-stream error messages after the 200 are left out: callers such as the purpose-health circuit record emit their
+// text in hub logs, where upstream stream text must not appear (#51042).
+func GatewayHTTPErrorMessage(err error) string {
 	if err == nil {
 		return ""
 	}
@@ -149,7 +180,11 @@ func GatewayErrorMessage(err error) string {
 	if !errors.As(err, &h) || !h.envelope {
 		return ""
 	}
-	msg := sanitizeGatewayMessage(h.message)
+	return clipGatewayErrorMessage(h.message)
+}
+
+func clipGatewayErrorMessage(raw string) string {
+	msg := sanitizeGatewayMessage(raw)
 	if msg == "" {
 		return ""
 	}
