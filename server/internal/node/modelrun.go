@@ -30,8 +30,7 @@ const (
 	modelRunMax     = 10 * time.Minute
 )
 
-// modelRunSlots is the process's, not a Node's: each hub connection gets a new Node, while runs of the last may still be ending.
-var modelRunSlots = modelpool.NewRunSlots(proto.DefaultModelRunSlots)
+var modelRunSlots = modelpool.NewRunSlots(proto.DefaultModelRunSlots) // the process's: runs of the last connection's Node may still be ending
 
 // An API purpose's request answered by a launcher here; the handler zeroes the params it is handed.
 func init() { nodeRPC(proto.MethodModelRun, (*Node).modelRun) }

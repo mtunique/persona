@@ -12,23 +12,25 @@ import (
 // limit may change at any time: a higher one lets waiting calls start at once, a lower one lets the running calls finish.
 type RunSlots struct {
 	mu      sync.Mutex
-	limit   int
+	limit   proto.ModelRunSlots
 	running int
 	waiting []chan struct{} // oldest first; closed when its call gets a slot
 }
 
 // NewRunSlots lets limit calls run at once.
-func NewRunSlots(limit int) *RunSlots { return &RunSlots{limit: limit} }
+func NewRunSlots(limit proto.ModelRunSlots) *RunSlots { return &RunSlots{limit: limit} }
 
-// Configure takes the limit node.configure gives (model_run_slots), the nearest one from 1 to proto.MaxModelRunSlots;
-// nil (an older hub) leaves it as it is.
-func (s *RunSlots) Configure(limit *int) {
-	if limit == nil {
-		return
-	}
+// Configure takes the limit a node.configure gives, unless a later one came before it. seen is the highest Seq the
+// call's connection has had, kept with the connection and read and written only here. ctx is the call's: once its
+// connection has ended, the next one's limit may be in force already.
+func (s *RunSlots) Configure(ctx context.Context, u proto.ModelRunSlotsUpdate, seen *int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.limit = min(max(*limit, 1), proto.MaxModelRunSlots)
+	if u.Slots == nil || ctx.Err() != nil || u.Seq != 0 && u.Seq < *seen {
+		return
+	}
+	*seen = max(*seen, u.Seq)
+	s.limit = u.Slots.InRange()
 	s.fill()
 }
 
@@ -65,7 +67,7 @@ func (s *RunSlots) Release() {
 
 // fill hands the free slots to the calls waiting longest; the caller holds mu.
 func (s *RunSlots) fill() {
-	for s.running < s.limit && len(s.waiting) > 0 {
+	for s.running < int(s.limit) && len(s.waiting) > 0 {
 		close(s.waiting[0])
 		s.waiting = s.waiting[1:]
 		s.running++

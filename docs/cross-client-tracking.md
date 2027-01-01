@@ -1222,7 +1222,7 @@
 2. **Impact**: An owner of a large workstation can let more background model requests run there at once, so bursts stop timing out while they wait.
 3. **Rollout**: Additive route and node.configure field; a hub or node that never says keeps two at once, and the assistant can already change it through `persona_settings` with a phone card.
 4. **Client status**:
-   - **Server** (`shipped`): `devices/model_run_slots.go` keeps the number and sends `node.configure model_run_slots`; `node/modelrun.go` applies it to running and waiting calls; `hub/httpauth/self_settings_modelrun.go` adds `agents.model_run_slots`.
+   - **Server** (`shipped`): `devices/model_run_slots.go` keeps the number and sends `node.configure model_run_slots`; `node/modelrun.go` admits waiting and later calls by it; `hub/httpauth/self_settings_modelrun.go` adds `agents.model_run_slots`.
    - **Web** (`gap`): No settings row yet; the number is reachable through the API and the assistant's `persona_settings`.
    - **iOS** (`gap`): No settings row yet; the number is reachable through the API and the assistant's `persona_settings`.
    - **Android** (`gap`): No settings row yet; the number is reachable through the API and the assistant's `persona_settings`.

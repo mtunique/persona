@@ -170,8 +170,13 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 		"botmux": m.botmux(bgCtx), "claude_start_dir": m.cfg.ClaudeStartDir,
 		"herdr_autostart": m.herdrAutostart(bgCtx), "herdr_autoinstall": m.cfg.HerdrAutoinstall, "claude_global_hooks": m.cfg.ClaudeGlobalHooks,
 		"usage_windows": m.usageWindows(), "usage_windows_disabled_providers": m.usageWindowsDisabledProviders(),
-		"claude_live_replies": m.liveReplies(bgCtx), "op_guard": m.opGuard(bgCtx), "model_run_slots": m.modelRunSlots(bgCtx),
+		"claude_live_replies": m.liveReplies(bgCtx), "op_guard": m.opGuard(bgCtx),
 		"live_replies": m.liveRepliesByEngine(bgCtx), "extra_path": m.extraPath()}
+	if slots, err := m.modelRunSlotsUpdate(bgCtx); err != nil {
+		m.d.logf("[%s] model run slots: the node keeps its own for now: %v", m.cfg.ID, err)
+	} else {
+		params["model_run_slots"], params["model_run_slots_seq"] = slots.Slots, slots.Seq
+	}
 	if own {
 		params["manager_id"] = m.d.opts.ManagerID
 	}

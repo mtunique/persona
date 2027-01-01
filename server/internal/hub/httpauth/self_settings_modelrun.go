@@ -34,10 +34,10 @@ func modelRunSlotsSetting(
 	add func(key, title, about, value string, get func(context.Context) (string, error), set func(context.Context, json.RawMessage) (string, func(context.Context) (string, error), error)),
 ) {
 	type state struct {
-		Slots int `json:"slots"`
+		Slots proto.ModelRunSlots `json:"slots"`
 	}
 	path := func(mid string) string { return "/api/v1/machines/" + mid + "/model-run-slots" }
-	read := func(ctx context.Context, mid string) (int, error) {
+	read := func(ctx context.Context, mid string) (proto.ModelRunSlots, error) {
 		var st state
 		if err := call(ctx, mid, http.MethodGet, path(mid), nil, &st); err != nil {
 			return 0, fmt.Errorf("read the background model request limit: %w", err)
@@ -63,7 +63,7 @@ func modelRunSlotsSetting(
 			Machine string `json:"machine"`
 			state
 		}
-		if err := json.Unmarshal(v, &a); err != nil || a.Slots < 1 || a.Slots > proto.MaxModelRunSlots {
+		if err := json.Unmarshal(v, &a); err != nil || !a.Slots.Valid() {
 			return "", nil, fmt.Errorf(`value must be {"machine", "slots"} with slots from 1 to %d`, proto.MaxModelRunSlots)
 		}
 		list, id := machines(), canonical(strings.TrimSpace(a.Machine))

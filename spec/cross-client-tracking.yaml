@@ -2382,7 +2382,7 @@ items:
     clients:
       server:
         status: shipped
-        note: "`devices/model_run_slots.go` keeps the number and sends `node.configure model_run_slots`; `node/modelrun.go` applies it to running and waiting calls; `hub/httpauth/self_settings_modelrun.go` adds `agents.model_run_slots`."
+        note: "`devices/model_run_slots.go` keeps the number and sends `node.configure model_run_slots`; `node/modelrun.go` admits waiting and later calls by it; `hub/httpauth/self_settings_modelrun.go` adds `agents.model_run_slots`."
       web:
         status: gap
         note: No settings row yet; the number is reachable through the API and the assistant's `persona_settings`.

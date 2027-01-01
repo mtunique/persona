@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -12,7 +13,8 @@ import (
 )
 
 // Two model.run calls go at once until the hub says otherwise, and node.configure's model_run_slots lets the ones
-// already waiting start (#52264).
+// already waiting start (#52264). A node.configure that comes after a later one changes nothing, and the count of
+// model_run_slots_seq is the connection's: the next one's starts over.
 func TestModelRunSlotsFollowNodeConfigure(t *testing.T) {
 	node := startDynamicNode(t)
 	const runtime = "ext.acme.myagent"
@@ -45,14 +47,15 @@ func TestModelRunSlotsFollowNodeConfigure(t *testing.T) {
 			Uses: &proto.DriverUsesWire{ModelInvocation: true}, Behaviors: &proto.DriverBehaviorsWire{ModelRun: true}}}); err != nil {
 		t.Fatal(err)
 	}
-	configure := func(slots int) {
-		if err := call(node.hub, "node.configure", map[string]any{"model_run_slots": slots, "claude_dirs": []string{}}); err != nil {
+	hub := node.hub
+	configure := func(slots proto.ModelRunSlots, seq int64) {
+		if err := call(hub, "node.configure", map[string]any{"model_run_slots": slots, "model_run_slots_seq": seq, "claude_dirs": []string{}}); err != nil {
 			t.Error(err)
 		}
 	}
-	defer configure(proto.DefaultModelRunSlots) // the process's, and a Cleanup would find the node's context canceled
+	defer func() { configure(proto.DefaultModelRunSlots, 0) }() // the process's, and a Cleanup would find the node's context canceled
 	run := func(timeoutMS int) error {
-		return call(node.hub, "model.run", map[string]any{"launcher": runtime, "prompt": "ping", "timeout_ms": timeoutMS})
+		return call(hub, "model.run", map[string]any{"launcher": runtime, "prompt": "ping", "timeout_ms": timeoutMS})
 	}
 	answers := make(chan error, 3)
 	start := func() { answers <- run(25_000) }
@@ -70,17 +73,43 @@ func TestModelRunSlotsFollowNodeConfigure(t *testing.T) {
 	go start()
 	wantStarted("the first run")
 	wantStarted("the second run")
-	var refused *rpc.Error
-	if err := run(200); !errors.As(err, &refused) || refused.Code != proto.CodeModelRunTimeout || len(started) != 0 {
-		t.Fatalf("a third run by default: %v, %d more started; want it to wait", err, len(started))
+	wantWait := func(what string) {
+		t.Helper()
+		var refused *rpc.Error
+		if err := run(200); !errors.As(err, &refused) || refused.Code != proto.CodeModelRunTimeout || len(started) != 0 {
+			t.Fatalf("%s: %v, %d more started; want it to wait", what, err, len(started))
+		}
+	}
+	wantWait("a third run by default")
+	go start()
+	configure(3, 7)
+	wantStarted("the third run, with three slots")
+	configure(1, 6)
+	finish <- struct{}{}
+	if err := <-answers; err != nil {
+		t.Errorf("with three slots: %v", err)
 	}
 	go start()
-	configure(3)
-	wantStarted("the third run, with three slots")
-	close(finish)
+	wantStarted("a third run again, one slot having come late")
+
+	hubConn, nodeConn := net.Pipe()
+	t.Cleanup(func() { _ = hubConn.Close(); _ = nodeConn.Close() })
+	next := rpc.New("hub", hubConn)
+	next.OnRequest = func(context.Context, string, json.RawMessage) (any, error) { return map[string]any{}, nil }
+	go func() { _ = next.Serve(node.ctx, hubConn) }()
+	node.conns <- nodeConn
+	hub = next
+	configure(1, 1) // its first line is what ends the last connection
 	for range 3 {
-		if err := <-answers; err != nil {
-			t.Errorf("with three slots: %v", err)
+		if err := <-answers; err == nil {
+			t.Error("a run outlived its connection")
 		}
+	}
+	go start()
+	wantStarted("the first run of the next connection")
+	wantWait("its second, with one slot")
+	finish <- struct{}{}
+	if err := <-answers; err != nil {
+		t.Errorf("with one slot: %v", err)
 	}
 }

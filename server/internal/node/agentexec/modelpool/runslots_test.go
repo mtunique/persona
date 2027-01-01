@@ -46,12 +46,12 @@ func TestRunSlotsFollowTheLimit(t *testing.T) {
 		want("two slots", 2)
 		leave()
 		want("a waiting call gave up", 2)
-		slots.Configure(new(3))
+		setLimit(slots, 3)
 		want("raised to three", 3)
 		if started[2] != 4 {
 			t.Fatalf("started %v, want 4 third: it waited longest", started)
 		}
-		slots.Configure(new(1))
+		setLimit(slots, 1)
 		slots.Release()
 		slots.Release()
 		want("lowered to one with one still running", 3)
@@ -77,7 +77,7 @@ func TestRapidRunSlots(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			defer func() { stop(); synctest.Wait() }()
 			limit := rapid.IntRange(1, 4).Draw(rt, "limit")
-			slots := modelpool.NewRunSlots(limit)
+			slots := modelpool.NewRunSlots(proto.ModelRunSlots(limit))
 			var calls []*call // oldest first, without the released ones
 			all := func(want string) (out []*call) {
 				for _, c := range calls {
@@ -146,10 +146,9 @@ func TestRapidRunSlots(t *testing.T) {
 				},
 				"configure": func(rt *rapid.T) {
 					during(rt, func() {
-						to := rapid.Ptr(rapid.IntRange(-1, proto.MaxModelRunSlots+1), true).Draw(rt, "to")
-						if slots.Configure(to); to != nil {
-							limit = min(max(*to, 1), proto.MaxModelRunSlots)
-						}
+						to := rapid.IntRange(-1, int(proto.MaxModelRunSlots)+1).Draw(rt, "to")
+						setLimit(slots, to)
+						limit = min(max(to, 1), int(proto.MaxModelRunSlots))
 					})
 				},
 				"": check,
@@ -192,30 +191,58 @@ func TestRunSlotsLoseNone(t *testing.T) {
 	}
 	wg.Go(func() {
 		for range 2000 {
-			slots.Configure(new(1 + rand.IntN(most)))
+			setLimit(slots, 1+rand.IntN(most))
 		}
 	})
 	wg.Wait()
 
-	slots.Configure(new(most))
+	setLimit(slots, most)
 	if free := freeSlots(t, slots); free != most {
 		t.Fatalf("%d slots free in the end, want %d", free, most)
 	}
 }
 
-// A node.configure that says nothing of the slots leaves them as they are, and a number out of range is taken as the
-// nearest one in it.
+// Of the calls on a connection the one with the highest number holds, whenever it comes, and the next connection starts
+// over. A call without a number (an older hub) is taken as it comes, one that says nothing of the slots leaves them as
+// they are, and so does one whose connection has ended. A limit out of range is the nearest one in it.
 func TestRunSlotsConfigure(t *testing.T) {
 	slots := modelpool.NewRunSlots(proto.DefaultModelRunSlots)
+	ended, end := context.WithCancel(t.Context())
+	end()
+	limit := func(n proto.ModelRunSlots, seq int64) proto.ModelRunSlotsUpdate {
+		return proto.ModelRunSlotsUpdate{Slots: &n, Seq: seq}
+	}
+	var first, second int64
 	for _, tc := range []struct {
-		limit *int
-		want  int
-	}{{nil, 2}, {new(3), 3}, {nil, 3}, {new(0), 1}, {new(100), 16}} {
-		slots.Configure(tc.limit)
+		what string
+		ctx  context.Context
+		conn *int64
+		u    proto.ModelRunSlotsUpdate
+		want int
+	}{
+		{"nothing said", t.Context(), &first, proto.ModelRunSlotsUpdate{}, 2},
+		{"the first number", t.Context(), &first, limit(3, 7), 3},
+		{"a higher one", t.Context(), &first, limit(4, 9), 4},
+		{"one between them, late", t.Context(), &first, limit(5, 8), 4},
+		{"nothing said again", t.Context(), &first, proto.ModelRunSlotsUpdate{Seq: 10}, 4},
+		{"no number", t.Context(), &first, limit(6, 0), 6},
+		{"late after that", t.Context(), &first, limit(5, 8), 6},
+		{"a new connection", t.Context(), &second, limit(3, 1), 3},
+		{"the ended one, late", ended, &first, limit(7, 11), 3},
+		{"too low", t.Context(), &second, limit(0, 2), 1},
+		{"too high", t.Context(), &second, limit(100, 3), 16},
+	} {
+		slots.Configure(tc.ctx, tc.u, tc.conn)
 		if free := freeSlots(t, slots); free != tc.want {
-			t.Errorf("want %d slots, got %d", tc.want, free)
+			t.Errorf("%s: %d slots, want %d", tc.what, free, tc.want)
 		}
 	}
+}
+
+// setLimit changes the limit as an older hub's node.configure does.
+func setLimit(slots *modelpool.RunSlots, limit int) {
+	n := proto.ModelRunSlots(limit)
+	slots.Configure(context.Background(), proto.ModelRunSlotsUpdate{Slots: &n}, new(int64))
 }
 
 // freeSlots counts the slots calls can get now, and gives them back.

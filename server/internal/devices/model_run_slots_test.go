@@ -2,12 +2,17 @@ package devices
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A machine runs two model.run calls at once until the user says otherwise (#52264). The choice is per machine, within
@@ -44,25 +49,38 @@ func TestModelRunSlots(t *testing.T) {
 	if code, out := call(t, mux, "GET", route, ""); code != 200 || out["slots"] != float64(8) {
 		t.Fatalf("read back: %d %v", code, out)
 	}
-	if m.modelRunSlots(t.Context()) != 8 || other.modelRunSlots(t.Context()) != proto.DefaultModelRunSlots {
-		t.Fatal("per machine: the other one keeps the default")
+	if slots, err := other.modelRunSlots(t.Context()); err != nil || slots != proto.DefaultModelRunSlots {
+		t.Fatalf("per machine: the other one is on %d, %v, want the default", slots, err)
+	}
+	if err := h.opts.Store.PutSetting(t.Context(), modelRunSlotsKey("mac"), 99); err != nil {
+		t.Fatal(err)
+	}
+	update, err := m.modelRunSlotsUpdate(t.Context())
+	if code, out := call(t, mux, "GET", route, ""); err != nil || *update.Slots != proto.MaxModelRunSlots || code != 200 || out["slots"] != float64(*update.Slots) {
+		t.Fatalf("99 kept by another version: %d %v, the node is told %d, %v", code, out, *update.Slots, err)
 	}
 }
 
-// Connecting tells the node how many model.run calls it runs at once.
+// Connecting tells the node how many model.run calls it runs at once, each time with a higher seq than the last, also
+// when the machine was made again for a changed entry.
 func TestConfigureNodeSaysModelRunSlots(t *testing.T) {
 	_, _, m, _ := dirsHub(t)
 	f := connectDirsNode(t, m)
-	ctx := context.Background()
-	m.configureNode(ctx, m.peer, nil, true)
+	ctx, peer := context.Background(), m.peer
+	m.configureNode(ctx, peer, nil, true)
+	m = newMachine(m.d, m.cfg)
 	if err := m.d.opts.Store.PutSetting(ctx, modelRunSlotsKey(m.cfg.ID), 8); err != nil {
 		t.Fatal(err)
 	}
-	m.configureNode(ctx, m.peer, nil, true)
+	m.configureNode(ctx, peer, nil, true)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.configure) != 2 || string(f.configure[0]["model_run_slots"]) != "2" || string(f.configure[1]["model_run_slots"]) != "8" {
-		t.Fatalf("model_run_slots in node.configure: %v", f.configure)
+	for i, want := range []map[string]string{{"model_run_slots": "2", "model_run_slots_seq": "1"}, {"model_run_slots": "8", "model_run_slots_seq": "2"}} {
+		for field, value := range want {
+			if got := string(f.configure[i][field]); got != value {
+				t.Errorf("node.configure %d: %s is %q, want %s", i, field, got, value)
+			}
+		}
 	}
 }
 
@@ -91,43 +109,103 @@ func (s *stallingStore) PutSetting(ctx context.Context, key string, v any) error
 	return s.dirsStore.PutSetting(ctx, key, v)
 }
 
-// Of two changes at once the node ends on the one that is kept, wherever the first is held up: after its write, or after
-// reading the value back, should it do that again before it sends.
-func TestModelRunSlotsChangesKeepTheirOrder(t *testing.T) {
-	for _, op := range []string{"read", "write"} {
-		t.Run("held up after its "+op, func(t *testing.T) {
+// Of two changes at once, or of a handoff and a change, the node ends on the number that is kept, wherever the first is
+// held up: after its write, or after reading the number it will send.
+func TestModelRunSlotsEndOnTheOneKept(t *testing.T) {
+	change := func(ctx context.Context, m *Machine) error { return m.setModelRunSlots(ctx, 8) }
+	handoff := func(ctx context.Context, m *Machine) error { return m.configureNode(ctx, m.peer, nil, true) }
+	for _, tc := range []struct {
+		name, op string
+		first    func(context.Context, *Machine) error
+	}{
+		{"a change held up after its write", "write", change},
+		{"a change held up after its read", "read", change},
+		{"a handoff held up after its read", "read", handoff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			d, st, m, _ := dirsHub(t)
-			store := &stallingStore{dirsStore: dirsStore{st}, op: op, stalled: make(chan struct{}), resume: make(chan struct{})}
+			store := &stallingStore{dirsStore: dirsStore{st}, op: tc.op, stalled: make(chan struct{}), resume: make(chan struct{})}
 			d.opts.Store = store
 			f := connectDirsNode(t, m)
-			set := func(slots int) <-chan struct{} {
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					if err := m.setModelRunSlots(t.Context(), slots); err != nil {
-						t.Error(err)
-					}
-				}()
-				return done
-			}
-			first := set(8)
-			select {
-			case <-store.stalled:
-			case <-first: // it never does op
-			}
-			second := set(4)
-			select {
-			case <-second:
-			case <-time.After(100 * time.Millisecond): // it waits for the first
+			first := make(chan error, 1)
+			go func() { first <- tc.first(t.Context(), m) }()
+			<-store.stalled
+			if err := m.setModelRunSlots(t.Context(), 4); err != nil {
+				t.Fatal(err)
 			}
 			close(store.resume)
-			<-first
-			<-second
+			if err := <-first; err != nil {
+				t.Fatal(err)
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			if kept, sent := m.modelRunSlots(t.Context()), string(f.configure[len(f.configure)-1]["model_run_slots"]); kept != 4 || sent != "4" {
-				t.Fatalf("kept %d, the node was last told %s; want 4 for both", kept, sent)
+			var node slotsNode
+			for _, c := range f.configure {
+				raw, _ := json.Marshal(c)
+				if err := node.configure(raw); err != nil {
+					t.Fatal(err)
+				}
 			}
+			if kept, err := m.modelRunSlots(t.Context()); err != nil || kept != 4 || node.now() != 4 {
+				t.Fatalf("kept %d, %v, the node ended on %d; want 4 for both", kept, err, node.now())
+			}
+		})
+	}
+}
+
+// A change the node did not take is made again until it does, for the connection may go on: when the node announced a
+// restart and took it back late, when it refused the call for a restart that did not come, and when the number could not
+// be read.
+func TestModelRunSlotsAreToldOnceTheyCanBe(t *testing.T) {
+	for name, hold := range map[string]func(*Machine, *residentNode) (release func()){
+		"calls suspended": func(m *Machine, _ *residentNode) func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.reloadUntil = time.Now().Add(m.reconnectGrace)
+			m.peer.SuspendCalls()
+			return m.peer.ResumeCalls
+		},
+		"call refused": func(m *Machine, n *residentNode) func() {
+			m.mu.Lock()
+			m.updateHandoff = true // else m.call itself makes the call again, for a while
+			m.mu.Unlock()
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			take := n.configure
+			n.configure = func(json.RawMessage) error {
+				return &rpc.Error{Code: nodeproto.CodeRestarting, Message: nodeproto.CodeRestarting}
+			}
+			return func() { n.mu.Lock(); n.configure = take; n.mu.Unlock() }
+		},
+		"number not read": func(m *Machine, _ *residentNode) func() {
+			store := m.d.opts.Store.(*memStore)
+			fail := func(err error) { store.mu.Lock(); store.fail = err; store.mu.Unlock() }
+			fail(errors.New("no database"))
+			return func() { fail(nil) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m, n, _ := resumingMachine(t)
+				var node slotsNode
+				n.mu.Lock()
+				n.configure = node.configure
+				n.mu.Unlock()
+				if err := m.d.opts.Store.PutSetting(t.Context(), modelRunSlotsKey(m.cfg.ID), 4); err != nil {
+					t.Fatal(err)
+				}
+				release := hold(m, n)
+				go m.tellModelRunSlots(t.Context())
+				time.Sleep(30 * time.Second) // sleep-ok: virtual time
+				if got := node.now(); got != 0 {
+					t.Fatalf("told %d already", got)
+				}
+				release()
+				time.Sleep(30 * time.Second) // sleep-ok: virtual time
+				if got := node.now(); got != 4 {
+					t.Fatalf("the node is on %d, want 4", got)
+				}
+			})
 		})
 	}
 }
