@@ -197,15 +197,19 @@ func TestRunSlotsLoseNone(t *testing.T) {
 	wg.Wait()
 
 	setLimit(slots, most)
-	if free := freeSlots(t, slots); free != most {
-		t.Fatalf("%d slots free in the end, want %d", free, most)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if free := freeSlots(t, slots); free != most {
+			t.Fatalf("%d slots free in the end, want %d", free, most)
+		}
+	})
 }
 
 // Of the calls on a connection the one with the highest number holds, whenever it comes, and the next connection starts
 // over. A call without a number (an older hub) is taken as it comes, one that says nothing of the slots leaves them as
 // they are, and so does one whose connection has ended. A limit out of range is the nearest one in it.
-func TestRunSlotsConfigure(t *testing.T) {
+func TestRunSlotsConfigure(t *testing.T) { synctest.Test(t, testRunSlotsConfigure) }
+
+func testRunSlotsConfigure(t *testing.T) {
 	slots := modelpool.NewRunSlots(proto.DefaultModelRunSlots)
 	ended, end := context.WithCancel(t.Context())
 	end()
@@ -245,7 +249,8 @@ func setLimit(slots *modelpool.RunSlots, limit int) {
 	slots.Configure(context.Background(), proto.ModelRunSlotsUpdate{Slots: &n}, new(int64))
 }
 
-// freeSlots counts the slots calls can get now, and gives them back.
+// freeSlots counts the slots calls can get now, and gives them back. It is for synctest bubbles: on a real clock a busy
+// computer may take longer than it waits.
 func freeSlots(t *testing.T, slots *modelpool.RunSlots) int {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()

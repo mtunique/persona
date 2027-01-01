@@ -60,6 +60,7 @@ func TestALateModelRunSlotsChangeDoesNotUndoTheNext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				m, n, logs := resumingMachine(t)
+				synctest.Wait() // "connected" comes before the first node.configure, which would wait for configureMu and stop the virtual clock
 				node := &slotsNode{slow: tc.slow}
 				n.mu.Lock()
 				n.configure = node.configure

@@ -187,6 +187,7 @@ func TestModelRunSlotsAreToldOnceTheyCanBe(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				m, n, _ := resumingMachine(t)
+				synctest.Wait() // "connected" comes before the first node.configure, which would tell the node its own number
 				var node slotsNode
 				n.mu.Lock()
 				n.configure = node.configure
