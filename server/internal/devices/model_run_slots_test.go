@@ -3,6 +3,7 @@ package devices
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,5 +63,71 @@ func TestConfigureNodeSaysModelRunSlots(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.configure) != 2 || string(f.configure[0]["model_run_slots"]) != "2" || string(f.configure[1]["model_run_slots"]) != "8" {
 		t.Fatalf("model_run_slots in node.configure: %v", f.configure)
+	}
+}
+
+// stallingStore holds the first call of op on a machine's slots, once it is done, until resume closes.
+type stallingStore struct {
+	dirsStore
+	op              string
+	stalled, resume chan struct{}
+	once            atomic.Bool
+}
+
+func (s *stallingStore) stall(op, key string) {
+	if op == s.op && key == modelRunSlotsKey("m1") && s.once.CompareAndSwap(false, true) {
+		close(s.stalled)
+		<-s.resume
+	}
+}
+
+func (s *stallingStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	defer s.stall("read", key)
+	return s.dirsStore.Setting(ctx, key, out)
+}
+
+func (s *stallingStore) PutSetting(ctx context.Context, key string, v any) error {
+	defer s.stall("write", key)
+	return s.dirsStore.PutSetting(ctx, key, v)
+}
+
+// Of two changes at once the node ends on the one that is kept, wherever the first is held up: after its write, or after
+// reading the value back, should it do that again before it sends.
+func TestModelRunSlotsChangesKeepTheirOrder(t *testing.T) {
+	for _, op := range []string{"read", "write"} {
+		t.Run("held up after its "+op, func(t *testing.T) {
+			d, st, m, _ := dirsHub(t)
+			store := &stallingStore{dirsStore: dirsStore{st}, op: op, stalled: make(chan struct{}), resume: make(chan struct{})}
+			d.opts.Store = store
+			f := connectDirsNode(t, m)
+			set := func(slots int) <-chan struct{} {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					if err := m.setModelRunSlots(t.Context(), slots); err != nil {
+						t.Error(err)
+					}
+				}()
+				return done
+			}
+			first := set(8)
+			select {
+			case <-store.stalled:
+			case <-first: // it never does op
+			}
+			second := set(4)
+			select {
+			case <-second:
+			case <-time.After(100 * time.Millisecond): // it waits for the first
+			}
+			close(store.resume)
+			<-first
+			<-second
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if kept, sent := m.modelRunSlots(t.Context()), string(f.configure[len(f.configure)-1]["model_run_slots"]); kept != 4 || sent != "4" {
+				t.Fatalf("kept %d, the node was last told %s; want 4 for both", kept, sent)
+			}
+		})
 	}
 }

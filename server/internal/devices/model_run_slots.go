@@ -34,13 +34,14 @@ func (m *Machine) setModelRunSlots(ctx context.Context, slots int) error {
 	if m.d.opts.Store == nil {
 		return i18n.Err("devices-api.no_store")
 	}
+	m.modelRunSlotsMu.Lock()
+	defer m.modelRunSlotsMu.Unlock()
 	if err := m.d.opts.Store.PutSetting(ctx, modelRunSlotsKey(m.cfg.ID), slots); err != nil {
 		return err
 	}
 	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	// What is stored when this goes out, not slots: of two changes at once, the node ends on the one kept.
-	if err := m.call(call, "node.configure", map[string]any{"model_run_slots": m.modelRunSlots(call)}, nil); err != nil {
+	if err := m.call(call, "node.configure", map[string]any{"model_run_slots": slots}, nil); err != nil {
 		m.d.logf("[%s] configure model run slots: %v", m.cfg.ID, err)
 	}
 	return nil

@@ -203,6 +203,7 @@ type Machine struct {
 	eventQueueMu    sync.Mutex // guards eventQueue for state.load's flush barrier
 	engineMu        sync.Mutex
 	configureMu     sync.Mutex // orders relayed node.configure calls with the hub's part of the handshake
+	modelRunSlotsMu sync.Mutex // each change of model_run_slots is stored and sent before the next; taken before configureMu
 	personaFilterMu sync.Mutex // orders live node.configure updates with full handoffs
 	// personaFilterCounts is the node's latest sessions.list accounting of the Persona-only filter
 	// (total/shown/hidden). It is a lock-free atomic pointer so the filter GET never waits on the
