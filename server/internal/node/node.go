@@ -3763,7 +3763,8 @@ func (n *Node) nodeConfigure(_ context.Context, params json.RawMessage) (any, er
 		LiveReplies *map[string]bool `json:"live_replies"`
 		// OpGuard: the sessions Persona starts get the 1Password CLI guard (Settings › Machines, secgate/op_guard.go,
 		// #25340); nil (an older hub) leaves the owner's last choice as it is, on at first.
-		OpGuard *bool `json:"op_guard"`
+		OpGuard       *bool `json:"op_guard"`
+		ModelRunSlots *int  `json:"model_run_slots"` // model.run calls at once (modelpool.RunSlots, #52264)
 		// ExtraPath: directories at the front of the node's PATH (hub.json machines[].extra_path, toolpath.go);
 		// nil (an older hub, a call that says nothing of it) leaves PATH as it is, [] takes them out.
 		ExtraPath *[]string `json:"extra_path"`
@@ -3943,6 +3944,7 @@ func (n *Node) nodeConfigure(_ context.Context, params json.RawMessage) (any, er
 			n.logf("op guard: keep the owner's choice (on=%t): %v", *c.OpGuard, err)
 		}
 	}
+	modelRunSlots.Configure(c.ModelRunSlots)
 	if c.AgyIdleCompaction != nil {
 		n.setAgyIdleCompaction(*c.AgyIdleCompaction)
 	}

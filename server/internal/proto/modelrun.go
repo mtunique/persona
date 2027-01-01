@@ -80,6 +80,13 @@ const (
 	CodeModelRunRateLimit = "model_run_rate_limit" // the CLI was throttled (HTTP 429 or rate limit)
 )
 
+// How many model.run calls a computer runs at once: the default, and the most the setting takes (1 is the least). Each
+// one is a CLI process of its own.
+const (
+	DefaultModelRunSlots = 2
+	MaxModelRunSlots     = 16
+)
+
 // ModelRunParams are model.run's params. System and Prompt are the request's text: the node neither keeps nor logs them.
 type ModelRunParams struct {
 	Launcher       string              `json:"launcher"`
