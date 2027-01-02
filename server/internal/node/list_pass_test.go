@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +13,11 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/node/resident/listpush"
+	"github.com/nwverse/persona/server/internal/node/resident/runtimewire"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -75,7 +78,7 @@ func TestSessionListPassMatchesPerRowLookups(t *testing.T) {
 
 			list := func(pass *listRound) string {
 				t.Helper()
-				b, err := json.Marshal(n.sessionListIn(context.Background(), false, pass))
+				b, err := json.Marshal(n.BuildRows(context.Background(), false, pass))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -103,8 +106,8 @@ func TestSessionListPassMatchesPerRowLookups(t *testing.T) {
 					t.Errorf("%s is not listed: %s", id, want)
 				}
 			}
-			if pass.persona == nil || !pass.persona.assistantProject(n.assistantProject()) {
-				t.Errorf("the pass did not keep this node's assistant directories (%v), want %q among them", pass.persona, n.assistantProject())
+			if pass.persona == nil || !pass.persona.assistantProject(sessionexec.AssistantProjectName(n.home)) {
+				t.Errorf("the pass did not keep this node's assistant directories (%v), want %q among them", pass.persona, sessionexec.AssistantProjectName(n.home))
 			}
 		})
 	}
@@ -126,8 +129,8 @@ func TestDecorateFindsTheAssistantProjectThroughThePass(t *testing.T) {
 		s := proto.Session{SessionID: id, Agent: "claude", Status: proto.StatusOffline, Cwd: work}
 		n.decorateIn(&s, pass)
 	}
-	if pass.persona == nil || !pass.persona.assistantProject(n.assistantProject()) {
-		t.Fatalf("the pass did not keep this node's assistant directories (%v), want %q among them", pass.persona, n.assistantProject())
+	if pass.persona == nil || !pass.persona.assistantProject(sessionexec.AssistantProjectName(n.home)) {
+		t.Fatalf("the pass did not keep this node's assistant directories (%v), want %q among them", pass.persona, sessionexec.AssistantProjectName(n.home))
 	}
 }
 
@@ -137,7 +140,7 @@ func TestTranscriptPathTakesTheRolloutStatFromThePass(t *testing.T) {
 	n := remoteTestNode(t)
 	const thread = "0e000000-0000-4000-8000-000000000021"
 	writeRollout(t, n.home, thread, "/work/app", time.Now(), time.Now(), event("task_started"))
-	path := rolloutPath(n.codexHome(), thread)
+	path := codexhistory.RolloutPath(n.codexHome(), thread)
 	id := n.codexPool.Register(n.codexHome(), thread, path)
 	if path == "" || id == "" {
 		t.Fatalf("rollout %q registered as %q", path, id)
@@ -152,7 +155,7 @@ func TestTranscriptPathTakesTheRolloutStatFromThePass(t *testing.T) {
 	if got := n.transcriptPathIn(id, pass); got != path {
 		t.Fatalf("within the pass the transcript is %q, want the rollout it stat'ed %q", got, path)
 	}
-	if got := n.transcriptPath(id); got != "" {
+	if got := n.TranscriptPath(id); got != "" {
 		t.Fatalf("without a pass the removed rollout is still found: %q", got)
 	}
 }
@@ -172,10 +175,9 @@ func TestSessionListMixesEverySource(t *testing.T) {
 	for _, id := range []string{codex, stopped} {
 		writeRollout(t, home, id, work, time.Now(), time.Now().Add(-time.Hour), event("task_started"), event("task_complete"))
 	}
-	n.runtimes = newRuntimeRegistry()
-	companion := n.runtimes.add(nil)
-	companion.ready, companion.hello.Runtime = true, agyAgent
-	n.runtimes.setSessions(companion, []proto.Session{{SessionID: "agy-" + agyTestID, Agent: agyAgent, Cwd: home, Status: proto.StatusIdle},
+	n.runtimes = newRuntimeDir()
+	companion := linkRuntime(t, n.runtimes, nil, 0, runtimewire.Hello{Runtime: agyAgent})
+	n.runtimes.SetSessions(companion, []proto.Session{{SessionID: "agy-" + agyTestID, Agent: agyAgent, Cwd: home, Status: proto.StatusIdle},
 		{SessionID: "desktop-agy-" + agyOtherTestID, Agent: "renamed-desktop", Status: proto.StatusIdle}})
 	for id, agent := range map[string]string{claude: "claude", codex: "codex", trae: traexAgent, cursor: cursorAgent, plugin: opencodeAgent,
 		pi: piAgent, "agy-w1-agy": agyAgent, "gemini-w1-gemini": "gemini"} {
@@ -184,12 +186,12 @@ func TestSessionListMixesEverySource(t *testing.T) {
 
 	list := func(pass *listRound) (map[string]proto.Session, string) {
 		t.Helper()
-		rows := n.sessionListIn(context.Background(), false, pass)
+		rows := n.BuildRows(context.Background(), false, pass)
 		byID := map[string]proto.Session{}
 		for _, s := range rows {
 			byID[s.SessionID] = s
 		}
-		if len(byID) != len(rows) || pass != nil && n.sessionListIncomplete(pass, false) {
+		if len(byID) != len(rows) || pass != nil && n.listing().Incomplete(pass, false) {
 			t.Fatalf("an id is listed twice, or a list that read every source is incomplete: %+v", rows)
 		}
 		b, _ := json.Marshal(rows)
@@ -230,7 +232,7 @@ func TestSessionListSameIDFromPaneAndTranscriptIsOneRow(t *testing.T) {
 	writeDrift(t, home, id, home, home)
 	seedLiveAgent(n, id, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: home})
 	for range 2 { // the offline scan cold, then cached
-		if rows := n.sessionListIn(t.Context(), false, newListRound()); len(rows) != 1 || rows[0].SessionID != id {
+		if rows := n.BuildRows(t.Context(), false, newListRound()); len(rows) != 1 || rows[0].SessionID != id {
 			t.Fatalf("session %s: want exactly one row: %+v", id, rows)
 		}
 	}

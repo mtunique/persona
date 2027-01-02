@@ -2,6 +2,7 @@ package node
 
 import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/resident/sessionlist"
 )
 
 // The pure transcript-pruning core lives in node/agentexec/claude; this file keeps
@@ -12,7 +13,7 @@ func (n *Node) transcriptHasTrailingClaudeRefusal(id string) bool {
 	if id == "" {
 		return false
 	}
-	path := n.transcriptPath(id)
+	path := n.TranscriptPath(id)
 	if path == "" {
 		return false
 	}
@@ -27,7 +28,7 @@ func (n *Node) healClaudeRefusalTranscript(id string) (pruned bool, hasCleanTurn
 	if id == "" {
 		return false, true
 	}
-	path := n.transcriptPath(id)
+	path := n.TranscriptPath(id)
 	if path == "" {
 		return false, true
 	}
@@ -50,7 +51,7 @@ func (n *Node) healClaudeRefusalTranscript(id string) (pruned bool, hasCleanTurn
 		n.localTranscripts.Paths().ForgetFresh(id)
 	}
 	n.mu.Unlock()
-	forgetOfflineScan()
+	sessionlist.ForgetOfflineScan()
 	n.logf("claude %s: pruned trailing synthetic refusal turn from transcript before resume", short(id))
 	return true, hasCleanTurns
 }

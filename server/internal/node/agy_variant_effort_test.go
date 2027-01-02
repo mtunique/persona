@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec/startflow"
+
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/resident/runtimewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -170,7 +173,7 @@ func TestAgyPaneModelEffortParity(t *testing.T) {
 			"solo-max\tSolo Max",
 			"plain-model\tPlain Model",
 		}, "\n")+"\n")
-		ctx := withStartHost(t.Context(), proto.EngineHerdr)
+		ctx := startflow.WithHost(t.Context(), proto.EngineHerdr)
 
 		// Lone suffixed catalog model must stay unchanged instead of failing on nonexistent "solo-high".
 		if got, err := n.agyPaneStartModel(ctx, agyAgent, "solo-max", "high"); err != nil || got != "solo-max" {
@@ -221,24 +224,21 @@ func TestAgyPaneModelEffortParity(t *testing.T) {
 		agyTestFile(t, n.agyDataRoot(), agyTestID, "{\"type\":\"USER_INPUT\",\"content\":\"hi\"}\n")
 		n.noteWorkAgent(context.Background(), n.hosts.Get(host.Herdr).(*herdrHost), agyTestPane, agyTestRow, home, agyAgent, agyAgent, "solo-max", "high", agyStartMode(""))
 
-		n.runtimes = newRuntimeRegistry()
-		h := n.runtimes.add(nil)
-		h.mu.Lock()
-		h.acceptHello(runtimeHello{
+		n.runtimes = newRuntimeDir()
+		hello := runtimewire.Hello{
 			Runtime: agyRuntimeID,
 			Agent:   agyAgent,
-			Launchers: []runtimeLauncher{{
+			Launchers: []runtimewire.Launcher{{
 				Name:  agyAgent,
 				Agent: agyAgent,
 				Models: []proto.AgentModel{
 					{ID: "solo-max", Name: "Solo Max", Efforts: []string{"low", "high"}, DefaultEffort: "high"},
 				},
 			}},
-		})
-		h.hello.Caps.Start = true
-		h.ready = true
-		h.mu.Unlock()
-		n.runtimes.setSessions(h, normalizeRuntimeSessions(h, []proto.Session{{
+		}
+		hello.Caps.Start = true
+		h := linkRuntime(t, n.runtimes, nil, 0, hello)
+		n.runtimes.SetSessions(h, normalizeRuntimeSessions(h, []proto.Session{{
 			SessionID: agyAgent + "-" + agyTestID, Cwd: home, Model: "solo-max", Status: proto.StatusIdle,
 		}}))
 

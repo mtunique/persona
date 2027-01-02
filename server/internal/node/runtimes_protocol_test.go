@@ -8,17 +8,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/resident/runtimeowner"
+	"github.com/nwverse/persona/server/internal/node/resident/sessionlist"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func listedRuntime(t *testing.T, n *Node, id string) (*fakeRuntime, *runtimeConn) {
+func listedRuntime(t *testing.T, n *Node, id string) (*fakeRuntime, *runtimeowner.Conn) {
 	t.Helper()
 	rt := dialRuntime(t, n, dshHello())
 	if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": id}}}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "runtime listed", func() bool { return n.runtimes.ownerOf(id) != nil })
-	return rt, n.runtimes.ownerOf(id)
+	waitFor(t, "runtime listed", func() bool { return n.runtimes.OwnerOf(id) != nil })
+	return rt, n.runtimes.OwnerOf(id)
 }
 
 func TestRuntimeSessionPublishesCoalesce(t *testing.T) {
@@ -29,7 +31,7 @@ func TestRuntimeSessionPublishesCoalesce(t *testing.T) {
 		return !n.listPush.Building()
 	})
 	before := n.listPush.Pushed()
-	offlineCache.Lock()
+	sessionlist.CachedScan().Lock()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -44,7 +46,7 @@ func TestRuntimeSessionPublishesCoalesce(t *testing.T) {
 		returned = true
 	case <-time.After(time.Second):
 	}
-	offlineCache.Unlock()
+	sessionlist.CachedScan().Unlock()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -133,12 +135,12 @@ func TestRuntimePublishSharesNotifyQueue(t *testing.T) {
 		return n.listPush.Pushed() > 0 && !n.listPush.Building()
 	})
 	before := len(w.changed())
-	offlineCache.Lock()
+	sessionlist.CachedScan().Lock()
 	n.publishSessionsSoon()
 	n.runtimeHost.event(h, "runtime.sessions", json.RawMessage(`{"sessions":[{"session_id":"mixed","rev":5}]}`))
 	n.notifySessionsSoon()
 	done := n.publishSessionsSoon()
-	offlineCache.Unlock()
+	sessionlist.CachedScan().Unlock()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -181,12 +183,12 @@ func TestRuntimeRewindResetsRewatchCursor(t *testing.T) {
 				defer hub.mu.Unlock()
 				return len(hub.items) == 2
 			})
-			if got := n.runtimes.watches.Load().Cursor("rewind"); got != tc.want {
+			if got := n.runtimes.Book().Cursor("rewind"); got != tc.want {
 				t.Fatalf("cursor after rewrite = %d, want %d", got, tc.want)
 			}
 			_ = rt.conn.Close()
 			waitFor(t, "runtime gone", func() bool {
-				return n.runtimes.ownerOf("rewind") == nil
+				return n.runtimes.OwnerOf("rewind") == nil
 			})
 			next, _ := listedRuntime(t, n, "rewind")
 			waitFor(t, "runtime rewatched", func() bool { return len(next.got("session.watch")) == 1 })
@@ -301,7 +303,7 @@ func TestRuntimeItemsCommittedWatermarkCapsCursor(t *testing.T) {
 		t.Fatalf("cursor after committed push = %d, want 4", got)
 	}
 	_ = rt.conn.Close()
-	waitFor(t, "runtime gone", func() bool { return n.runtimes.ownerOf("committed") == nil })
+	waitFor(t, "runtime gone", func() bool { return n.runtimes.OwnerOf("committed") == nil })
 	next, _ := listedRuntime(t, n, "committed")
 	waitFor(t, "runtime rewatched", func() bool { return len(next.got("session.watch")) == 1 })
 	var watch struct {
@@ -349,12 +351,12 @@ func TestRuntimeItemsCommittedWatermarkZero(t *testing.T) {
 func TestRuntimeWatchReplacedConnectionCannotMoveTheCursor(t *testing.T) {
 	n, _ := runtimeNode(t)
 	_, old := listedRuntime(t, n, "handover")
-	gen, _ := n.runtimes.ownsGen(old, "handover") // where the old connection's push was when the new one listed
+	gen, _ := n.runtimes.OwnsGen(old, "handover") // where the old connection's push was when the new one listed
 	next, _ := listedRuntime(t, n, "other")
 	pushRuntimeRetryList(t, next, runtimeRetryList("handover"))
-	book := n.runtimes.watches.Load()
-	book.Watch(n.runtimes.ownerOf("handover").serial, "handover", 20, "new", t.Context())
-	if n.runtimes.acceptItems(book, old, "handover", gen, 99, "old", false) || book.Cursor("handover") != 20 {
+	book := n.runtimes.Book()
+	book.Watch(n.runtimes.OwnerOf("handover").Serial(), "handover", 20, "new", t.Context())
+	if n.runtimes.AcceptItems(book, old, "handover", gen, 99, "old", false) || book.Cursor("handover") != 20 {
 		t.Fatalf("the replaced connection moved the cursor to %d", book.Cursor("handover"))
 	}
 }

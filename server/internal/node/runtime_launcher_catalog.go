@@ -7,16 +7,15 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
-
 	"github.com/nwverse/persona/server/internal/node/machineops/launchers"
+	"github.com/nwverse/persona/server/internal/node/resident/runtimeowner"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // modelCheckProbe is the model the override check asks the launcher to pass on (model_probe.go): any name the
 // launcher does not fix itself.
-const modelCheckProbe = "persona-model-override-check"
 
-// launcherModels is the launcher's model list. agentType is the agent the user said the launcher runs (the hub's
+// LauncherModels is the launcher's model list. agentType is the agent the user said the launcher runs (the hub's
 // machine config); empty: what it runs. A launcher whose agent has no list to ask for (a compatible CLI, a runtime's) answers
 // with its agent and no models.
 func (n *Node) launcherModels(ctx context.Context, name, agentType string, refresh bool) (proto.LauncherModels, error) {
@@ -36,10 +35,10 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 		}
 		return result, nil
 	}
-	if isDesktopLauncher(name) {
+	if desktopLauncher(name) {
 		return n.claudeDesktopLauncherModels(ctx, refresh)
 	}
-	if isCodexAppLauncher(name) {
+	if codexAppLauncher(name) {
 		return n.codexAppLauncherModels(ctx, refresh)
 	}
 	// A runtime's launcher, as a start in ctx's host runs it (where that host's engine runs only its own launchers, its
@@ -50,12 +49,12 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 	}
 	if h == nil {
 		if m, ok := n.managed.Launcher(name); ok && m.AgentType() == agyAgent {
-			h, runtimeName = n.runtimes.launcherRuntime(agyAgent), agyAgent
+			h, runtimeName = n.runtimes.LauncherRuntime(agyAgent), agyAgent
 		}
 	}
 	if h != nil && !n.usesAgyPane(ctx, name, agentType) {
 		res, _ := launcherModelsOf(h, runtimeName)
-		if launchers.AssistantPurpose(ctx) && h.id() == agyAgent && launchers.HasDiscoveredAgyWrapperEnv(name) {
+		if launchers.AssistantPurpose(ctx) && h.ID() == agyAgent && launchers.HasDiscoveredAgyWrapperEnv(name) {
 			runtimeName = agyAgent
 			// The native catalog belongs to a different account when live discovery is unavailable.
 			res = proto.LauncherModels{Agent: agyAgent}
@@ -100,15 +99,15 @@ func (n *Node) knownLauncher(ctx context.Context, name string) bool {
 	if _, ok := n.managed.Launcher(name); ok {
 		return true
 	}
-	if isDesktopLauncher(name) {
+	if desktopLauncher(name) {
 		_, offered := n.withDesktopLauncher(nil)
 		return offered
 	}
-	if isCodexAppLauncher(name) {
+	if codexAppLauncher(name) {
 		_, offered := codexdesktop.OfferLauncher(nil, n.sessionScope != nil, n.codexHome(), codexAppCLI)
 		return offered
 	}
-	if n.modelCatalogRuntime(name) != nil || shellLauncherNames()[name] {
+	if n.modelCatalogRuntime(name) != nil || runtimeowner.ShellLauncherNames()[name] {
 		return true // a runtime's live catalog or the shell's last list: no shell is needed to learn the models
 	}
 	list, err := n.launchers(ctx)
@@ -123,16 +122,16 @@ func (n *Node) launcherModelsAgent(ctx context.Context, name, agentType string) 
 	if kind := n.launcherConfig().CatalogAgent(name, agentType); kind != "" {
 		return kind
 	}
-	if _, ok := n.codexLauncher(ctx, name); ok {
+	if _, ok := n.codexCommands().Launcher(ctx, name); ok {
 		return "codex"
 	}
-	if !shellLauncherNames()[name] {
+	if !runtimeowner.ShellLauncherNames()[name] {
 		if h := n.modelCatalogRuntime(name); h != nil {
-			launcher, _ := h.launcherNamed(name)
+			launcher, _ := h.LauncherNamed(name)
 			if launcher.Agent != "" {
 				return launcher.Agent
 			}
-			return h.agent()
+			return h.Agent()
 		}
 	}
 	if d, _ := n.launcherConfig().ProbeCached(ctx, name, n.keptProbe); d.Agent != "" {

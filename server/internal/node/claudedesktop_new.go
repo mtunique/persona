@@ -13,9 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/ccplugin"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
+	"github.com/nwverse/persona/server/internal/node/resident/runtimeowner"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/inputwire"
+	termflow "github.com/nwverse/persona/server/internal/node/sessionexec/terminal"
+	desktopws "github.com/nwverse/persona/server/internal/node/taskworkspace/desktop"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -24,7 +29,7 @@ import (
 // "New sessions in the desktop app", #5480): the launcher/terminal routing and the
 // four steps (CLI seed -> mode stamp -> app import -> first message). What the app
 // takes, where a session runs and the wait for its import are
-// node/agentexec/claude/desktop's (startflow.go).
+// node/agentexec/claude/desktop's (session_options.go).
 
 // claudeDesktopLauncher is the launcher a computer whose desktop app keeps Claude
 // Code sessions offers (launchers.list).
@@ -83,12 +88,6 @@ func (n *Node) withDesktopLauncher(list []proto.Launcher) (out []proto.Launcher,
 	return desktop.DesktopNewWithLauncher(list, true, true, false)
 }
 
-// isDesktopLauncher: name is the desktop app's launcher, not a login shell's of that name. The classification core
-// lives in the desktop package; the node supplies its live shell-launcher set.
-func isDesktopLauncher(name string) bool {
-	return desktop.IsLauncher(name, shellLauncherNames())
-}
-
 // errDesktopLauncherInTerminal refuses the desktop app's launcher where a terminal would run it; errCodexAppLauncherInTerminal
 // the Codex App's (codexapp_new.go).
 var (
@@ -101,16 +100,16 @@ var (
 // nothing says the launcher of) runs plain claude or codex; a new start with one is refused (session.start sends it to
 // its app before this; Run Agent Here and a work session would type it into a shell).
 func terminalLauncher(launcher, resume string) (string, error) {
-	if command, refuseNew, handled := desktop.TerminalLauncher(launcher, resume, shellLauncherNames()); handled {
+	if command, refuseNew, handled := desktop.TerminalLauncher(launcher, resume, runtimeowner.ShellLauncherNames()); handled {
 		if refuseNew {
 			return "", errDesktopLauncherInTerminal
 		}
 		return command, nil
 	}
 	switch {
-	case isCodexAppLauncher(launcher) && resume == "":
+	case codexAppLauncher(launcher) && resume == "":
 		return "", errCodexAppLauncherInTerminal
-	case isCodexAppLauncher(launcher):
+	case codexAppLauncher(launcher):
 		return "codex", nil
 	}
 	return launcher, nil
@@ -119,7 +118,7 @@ func terminalLauncher(launcher, resume string) (string, error) {
 // startInDesktopApp starts a new session in the desktop app for a start with its launcher; handled false for any
 // other start. A resume only retries setup of an existing desktop session, without creating a second transcript.
 func (n *Node) startInDesktopApp(ctx context.Context, p runtimeStartParams) (s *proto.Session, err error, handled bool) {
-	if !isDesktopLauncher(p.Launcher) {
+	if !desktopLauncher(p.Launcher) {
 		return nil, nil, false
 	}
 	if p.Resume != "" {
@@ -152,7 +151,7 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams) (*pr
 		return nil, desktop.ErrNoSessions
 	}
 	if p.PermissionMode == proto.ModePlan && !n.desktopPlanReady("") {
-		return nil, readonlyStartUnsupported()
+		return nil, termflow.ReadonlyStartUnsupported()
 	}
 	if strings.HasPrefix(strings.TrimSpace(p.Prompt), "/") {
 		return nil, desktop.NoCommands() // the first message goes to the inbox
@@ -171,15 +170,13 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams) (*pr
 	}
 	id := newUUID()
 	s := desktop.NewSession(id, dir, filepath.Base(dir), model, p.Effort, time.Now())
-	s.StartedByPersona, s.Capabilities = true, claudeDesktopCapabilities(claudeDesktopOpens)
+	s.StartedByPersona, s.Capabilities = true, desktopws.Capabilities(claudeDesktopOpens)
 	launch := localws.LaunchFrom(ctx)
-	if launch != nil {
-		if err := launch.BeforeDispatch(id); err != nil {
-			return nil, err
-		}
+	if err := sessionexec.BeforeWorkspaceDispatch(launch, id); err != nil {
+		return nil, err
 	}
 	seedErr := seedDesktopSession(ctx, claude, dir, id, s.Title)
-	path := n.transcriptPath(id)
+	path := n.TranscriptPath(id)
 	if seedErr != nil && path == "" {
 		return nil, desktop.NotSeeded(seedErr)
 	}
@@ -217,7 +214,7 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 		return nil, err
 	}
 	if p.PermissionMode == proto.ModePlan && !n.desktopPlanReady(id) {
-		return nil, readonlyStartUnsupported()
+		return nil, termflow.ReadonlyStartUnsupported()
 	}
 	model, err := desktopSettings(p)
 	if err != nil {
@@ -233,14 +230,14 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 		return nil, desktop.UnknownSession()
 	}
 	s := desktop.NewSession(id, cmp.Or(about.Cwd, st.Cwd()), about.Title, model, p.Effort, time.Now())
-	s.StartedByPersona, s.Capabilities = known, claudeDesktopCapabilities(claudeDesktopOpens)
+	s.StartedByPersona, s.Capabilities = known, desktopws.Capabilities(claudeDesktopOpens)
 	if err := desktop.CheckProject(p.DesktopProjectID, s.Cwd, n.home); err != nil {
 		return nil, err
 	}
 	if pending { // a failed seed can leave its transcript before the start stamps the requested mode
 		if p.PermissionMode == proto.ModePlan {
 			n.state.ConfirmDesktopPlan(id, secgate.PlanThenOf(p.PermissionMode, p.PlanThen, proto.PermissionModes))
-		} else if path := n.transcriptPath(id); !st.DesktopImportPlan() && path != "" {
+		} else if path := n.TranscriptPath(id); !st.DesktopImportPlan() && path != "" {
 			desktop.StampStart(p.PermissionMode, p.Resume, id, path)
 		}
 	}
@@ -262,7 +259,7 @@ func (n *Node) takeDesktopStart(ctx context.Context, s *proto.Session, p runtime
 	}
 	ctx, cancel := context.WithTimeout(ctx, desktopFirstSendWait)
 	defer cancel()
-	if err := n.send(ctx, s.SessionID, p.Prompt, nil, sendOpts{}); err != nil {
+	if err := n.sender().Send(ctx, s.SessionID, p.Prompt, nil, inputwire.SendOptions{}); err != nil {
 		log.Printf("new desktop session %s: the first message did not go in: %v", s.SessionID, err)
 		return sessionexec.DesktopCreatedError(s, err, true)
 	}
@@ -279,7 +276,7 @@ func (n *Node) queueDesktopSettings(id, model, effort string) {
 		n.noteModes(id, "", effort)
 	}
 	if model != "" || effort != "" {
-		n.queueCCPluginSettings(id, model, effort)
+		n.ccPlugins.QueueSettings(id, model, effort)
 	}
 }
 
@@ -293,7 +290,7 @@ func (n *Node) ensureDesktopImport(ctx context.Context, id string) error {
 	}
 	if n.state != nil {
 		if st, _ := n.state.Get(id); st.DesktopImportPlan() {
-			if err := desktop.StampMode(n.transcriptPath(id), proto.ModePlan); err != nil {
+			if err := desktop.StampMode(n.TranscriptPath(id), proto.ModePlan); err != nil {
 				return fmt.Errorf("could not set Claude Desktop plan mode: %w", err)
 			}
 		}
@@ -304,11 +301,11 @@ func (n *Node) ensureDesktopImport(ctx context.Context, id string) error {
 // desktopPlanReady requires a current plugin enabled in Desktop's config directory, or a live Desktop plugin
 // advertising permission approval for the session being resumed (any Desktop session for a new start).
 func (n *Node) desktopPlanReady(id string) bool {
-	if n.desktopPluginReady() && ccPluginInstalledFor(n, filepath.Join(n.home, ".claude")) {
+	if ccplugin.DesktopReady(n.claudePluginStatus()) && n.pluginInstalledFor(filepath.Join(n.home, ".claude")) {
 		return true
 	}
 	return slices.ContainsFunc(n.liveClaudes(), func(c claudeProc) bool {
-		return (id == "" || id == c.SessionID) && desktop.IsApp(c.Entrypoint) && n.ccPluginPermissionsCapable(c.SessionID, c.pid)
+		return (id == "" || id == c.SessionID) && desktop.IsApp(c.Entrypoint) && n.ccPlugins.PermissionsCapable(c.SessionID, c.pid, time.Now())
 	})
 }
 

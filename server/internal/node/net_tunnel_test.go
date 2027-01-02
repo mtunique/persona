@@ -52,7 +52,7 @@ func newNetTunnelRig(t *testing.T, managerAnnouncesNetTunnel bool) *netTunnelRig
 
 	n.dir = dir
 	n.logger = log.New(io.Discard, "", 0)
-	n.runtimes = newRuntimeRegistry()
+	n.runtimes = newRuntimeDir()
 	resetCodexPool(n)
 	n.hosts = herdrHosts(&herdr.Client{Bin: filepath.Join(dir, "no-herdr")})
 
@@ -170,7 +170,7 @@ func TestServeOwnsConnectionTunnels(t *testing.T) {
 	t.Setenv("PATH", os.Getenv("PATH")) // New puts ~/.local/bin and the like in front
 	n, err := New("test")
 	mustErr(t, err)
-	t.Cleanup(n.starts.close)
+	t.Cleanup(n.sessionLaunch.Close)
 	n.logger.SetOutput(io.Discard)
 	testSetScan(n, func() map[int]claude.ProcEnv { return nil })
 	setProcesses(n, func() []codexdiscovery.Process { return nil })

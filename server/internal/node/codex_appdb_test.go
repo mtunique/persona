@@ -5,8 +5,6 @@ package node
 import (
 	"context"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
+	desktopws "github.com/nwverse/persona/server/internal/node/taskworkspace/desktop"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex/metadata"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -53,7 +55,7 @@ func TestCodexHistoryAsksAfterUserReply(test *testing.T) {
 				}
 				node.mu.Lock()
 				if meta, ok := node.transcriptMetaCache.Metas().Get(path); ok {
-					meta.readAt = time.Time{}
+					meta = meta.WithReadAt(time.Time{})
 					node.transcriptMetaCache.Metas().Put(path, meta)
 				}
 				node.mu.Unlock()
@@ -70,7 +72,7 @@ func TestCodexHistoryAsksAfterUserReply(test *testing.T) {
 			}
 			appendEvents(turnEvent(1, "task_started"), ask)
 			if scenario.long {
-				appendEvents(toolResult(3, quickTail+1))
+				appendEvents(toolResult(3, metadata.QuickTail+1))
 			}
 			if scenario.reply == ordinaryReply {
 				appendEvents(turnEvent(3, "task_complete"))
@@ -82,7 +84,7 @@ func TestCodexHistoryAsksAfterUserReply(test *testing.T) {
 			appendEvents(scenario.reply, toolResult(6, 16))
 			check("reread while the agent continues", node, "")
 			if scenario.long {
-				appendEvents(toolResult(7, quickTail+1))
+				appendEvents(toolResult(7, metadata.QuickTail+1))
 			}
 			appendEvents(turnEvent(8, "task_complete"))
 			check("reread after completion", node, "")
@@ -108,8 +110,8 @@ func TestCodexHistoryAsksUnknownWithoutReadableMetadata(test *testing.T) {
 	}
 	check("unparseable rollout", cachedSessions(node))
 	pass := newListRound()
-	pass.fs.stats[path] = codexStat{err: os.ErrPermission}
-	check("failed stat", node.sessionListIn(context.Background(), false, pass))
+	pass.fs.NoteStatError(path, os.ErrPermission)
+	check("failed stat", node.BuildRows(context.Background(), false, pass))
 }
 
 // The App's sidebar lists chats whose rollout it deleted after moving their history into its database, and chats whose
@@ -142,7 +144,7 @@ func TestCodexAppChatsAreListedLikeTheSidebar(t *testing.T) {
 	if chat.AsksRead || chat.Asks != "" {
 		t.Fatalf("chat without a rollout: AsksRead = %t, Asks = %q; want unknown asks", chat.AsksRead, chat.Asks)
 	}
-	if chat.AgentName != "Codex App" || chat.SpaceKind != "codex_app" || chat.SpaceID != codexDesktopProjectID(canonicalCodexHome(home, ""), "p1") {
+	if chat.AgentName != "Codex App" || chat.SpaceKind != "codex_app" || chat.SpaceID != desktopws.ProjectID(canonicalCodexHome(home, ""), "p1") {
 		t.Fatalf("chat placed as %q %q %q, want in its project", chat.AgentName, chat.SpaceKind, chat.SpaceID)
 	}
 	if chat.Capabilities.Send {
@@ -185,7 +187,7 @@ func TestPaginatedOpeningPromptIsOnlyAListTitle(t *testing.T) {
 	if got := rows[appOld].Title; got != "Chosen name" {
 		t.Errorf("stored name = %q", got)
 	}
-	f, err := n.file(rows[appChat].SessionID)
+	f, err := n.files().Open(rows[appChat].SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +331,7 @@ func TestCodexAppChatsInNoProjectAreUnderCodexChats(t *testing.T) {
 	if !rows[sub].IsSubagent {
 		t.Fatal("the subagent is not marked as one")
 	}
-	if r := rows[appChat]; r.SpaceID != codexDesktopProjectID(canonicalCodexHome(home, ""), "p1") {
+	if r := rows[appChat]; r.SpaceID != desktopws.ProjectID(canonicalCodexHome(home, ""), "p1") {
 		t.Fatalf("the chat in a project is placed in %q", r.SpaceID)
 	}
 }

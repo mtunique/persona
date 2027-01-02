@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 )
 
 // Universal misc helpers for every node compile shard. Mechanically split from the former
@@ -95,9 +97,9 @@ const startID = "0e000000-0000-4000-8000-0000000000aa"
 func withWindowsRestore(t *testing.T, config string) {
 	t.Helper()
 	withPaneShell(t, "")
-	old := herdrRestoreShells
-	herdrRestoreShells = windowsRestoreShells
-	t.Cleanup(func() { herdrRestoreShells = old })
+	old := termherdr.RestoreShells
+	termherdr.RestoreShells = termherdr.WindowsRestoreShells
+	t.Cleanup(func() { termherdr.RestoreShells = old })
 	withPowerShellTestBash(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	path := filepath.Join(t.TempDir(), "config.toml")
@@ -119,23 +121,6 @@ const noConfig = "\x00no config file"
 // connDeadline bounds one connection: a client that never writes its line cannot hold up the calls behind it.
 // PaneCloseIf keeps its connection idle during the final safety checks.
 const connDeadline = 30 * time.Second
-
-func powerShellStartFileCommand(file string) (string, bool) {
-	if !strings.HasPrefix(filepath.Base(file), startScriptPrefix) || filepath.Ext(file) != ".ps1" {
-		return "", false
-	}
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return "", false
-	}
-	// powerShellStartScript wraps the prelude and command in a try block to restore the pane's environment.
-	_, body, ok := strings.Cut(string(b), "\ntry {\n")
-	end := strings.LastIndex(body, "\n} catch {")
-	if !ok || end < 0 {
-		return "", false
-	}
-	return body[:end], true
-}
 
 // W10-1e1: shared cluster fixtures/helpers referenced across shard boundaries or by untagged
 // tests. Moved here (not copied) from the cluster test files; every shard compiles this file.
@@ -177,13 +162,6 @@ type lockedLog struct {
 
 // fakeModelRunCLIHome creates a temporary HOME with a fake executable named bin (and registers it in the discovery cache with agent)
 // so model.run executes the script through the real login shell without touching host CLIs or user config.
-
-// freshOffline drops the cached scan of offline transcripts (20 s), so the next list sees the ones a test just wrote.
-func freshOffline() {
-	offlineCache.Lock()
-	offlineCache.at, offlineCache.list = time.Time{}, nil
-	offlineCache.Unlock()
-}
 
 func lookupEnv(env []string, key string) (string, bool) {
 	for _, kv := range env {

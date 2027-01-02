@@ -21,22 +21,29 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/capabilitywire"
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkhost"
+	"github.com/nwverse/persona/server/internal/larksyncwire"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // These tests run the real manager on a real database. Only the open platform is made up: clients that note what they
 // send, and connections that can be told not to end.
 
-const (
-	botCapability  = "example.bot"
-	botSettingsKey = "bots.feishu"
+// The composition root is not linked into this test package: register the reserved channel here before the
+// declaration is read in init below.
+var (
+	botDeclaration *capabilitywire.Hold
+	botCapability  string
 )
+
+const botSettingsKey = "bots.feishu"
 
 // platform is what the manager's clients and connections do. The provider is process-wide, so tests reset it.
 type platform struct {
@@ -54,6 +61,15 @@ type platform struct {
 var feishu = &platform{}
 
 func init() {
+	botport.ReserveChannel(capabilitywire.SuccessorDecl{
+		Capability:     larksyncwire.CapabilityBot,
+		Point:          "channel",
+		ExtensionID:    larkhost.ModuleID,
+		ContributionID: channel.Feishu,
+	})
+	botDeclaration = botport.ChannelHold(channel.Feishu, 1)
+	botCapability = botDeclaration.Capability
+
 	client := func(appID, domain string) botport.Client { return &platformClient{appID: appID, domain: domain} }
 	botport.Provide("lark", botport.Provider{
 		New: func(appID, _, domain string, _ *http.Client) botport.Client { return client(appID, domain) },
@@ -70,7 +86,13 @@ func init() {
 			feishu.host = h
 			return attendanceMeeting{botport.NopMeetingService()}
 		},
-		BotSuccessor: capabilitywire.SuccessorDecl{Capability: botCapability, Point: "channel", ExtensionID: "example", ContributionID: "feishu"},
+		// This fixture models only the manager's connection lifecycle. The real
+		// installation and conversion run in the successor integration tests.
+		PrepareTransfer: func(context.Context, botport.MeetingService, func(context.Context) (string, error)) (string, botport.ChatLock, botport.ConvertChat, error) {
+			return "", nil, func(map[string]json.RawMessage, capabilitywire.Owner, func() (int64, error)) (map[string]any, error) {
+				return nil, nil
+			}, nil
+		},
 	})
 }
 
@@ -270,7 +292,7 @@ func (s *outageStore) handTo(t testing.TB, owner capabilitywire.Owner) {
 	}
 	id := capabilitywire.SuccessorID("")
 	if owner == capabilitywire.OwnerExtension {
-		id = "example"
+		id = botDeclaration.Tenure.Extension
 	}
 	if _, err := s.ChangeCapabilityOwner(ctx, botCapability, held, owner, id, func(pgx.Tx) error { return nil }); err != nil {
 		t.Fatal(err)

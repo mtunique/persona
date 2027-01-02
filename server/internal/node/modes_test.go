@@ -17,8 +17,11 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/transcripttail"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex/metadata"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -70,7 +73,7 @@ func TestTuiSetEffortReturnsDeliveryRefusalOnHerdrCore(t *testing.T) {
 		hc.handle("terminal.send", func(map[string]any) any { return hcFail{"blocked"} })
 		err := n.setModes(context.Background(), sidA, "plan", "high")
 		code, data := refusalOf(t, err)
-		if code != "dialog_open" || data["delivered"] != deliveredUnknown || data["partial"] != true {
+		if code != "dialog_open" || data["delivered"] != sessionexec.DeliveredUnknown || data["partial"] != true {
 			t.Fatalf("partial mode+effort returned code=%q data=%v, want dialog_open delivered=unknown partial=true", code, data)
 		}
 		if detail, _ := data["detail"].(string); detail == "" {
@@ -91,7 +94,7 @@ func TestTuiSetEffortReturnsDeliveryRefusalOnHerdrCore(t *testing.T) {
 		hc.handle("terminal.send", func(map[string]any) any { return hcFail{"unavailable"} })
 		err := n.setModes(context.Background(), sidA, "plan", "high")
 		code, data := refusalOf(t, err)
-		if code != "not_delivered" || data["delivered"] != deliveredUnknown || data["partial"] != true || data["reason"] != "terminal_refused" {
+		if code != "not_delivered" || data["delivered"] != sessionexec.DeliveredUnknown || data["partial"] != true || data["reason"] != "terminal_refused" {
 			t.Fatalf("partial unavailable returned code=%q data=%v", code, data)
 		}
 		if strings.Contains(err.Error(), "什么都没输入") {
@@ -110,7 +113,7 @@ func TestTuiSetEffortReturnsDeliveryRefusalOnHerdrCore(t *testing.T) {
 		n.books().Switches().Restarts().Set(sidA, proto.ModeBypass, time.Now(), switchflow.NewProcess(4242, "start-1", "", 0))
 		err := n.setModes(context.Background(), sidA, "plan", "high")
 		code, data := refusalOf(t, err)
-		if code != "dialog_open" || data["delivered"] != deliveredUnknown {
+		if code != "dialog_open" || data["delivered"] != sessionexec.DeliveredUnknown {
 			t.Fatalf("cancelled restart+effort returned code=%q data=%v, want dialog_open delivered=unknown", code, data)
 		}
 		if got := n.books().Switches().Restarts().Ticket(sidA).Mode(); got != "" {
@@ -150,7 +153,7 @@ func TestTuiSetEffortReturnsDeliveryRefusalOnHerdrCore(t *testing.T) {
 		hc.handle("terminal.send", func(map[string]any) any { return hcFail{"blocked"} })
 		_, err := request(t, n, "session.modes", map[string]any{"session_id": sidA, "launcher": "claude", "effort": "high"})
 		code, data := refusalOf(t, err)
-		if code != "dialog_open" || data["delivered"] != deliveredUnknown || data["partial"] != true {
+		if code != "dialog_open" || data["delivered"] != sessionexec.DeliveredUnknown || data["partial"] != true {
 			t.Fatalf("cancelled launcher switch+effort = code=%q data=%v, want dialog_open delivered=unknown partial=true", code, data)
 		}
 		if n.switching().Pending(sidA) != nil {
@@ -168,7 +171,7 @@ func TestTuiSetEffortReturnsDeliveryRefusalOnHerdrCore(t *testing.T) {
 		})
 		err := n.setModes(context.Background(), sidA, "plan", "high")
 		_, data := refusalOf(t, err)
-		if data["delivered"] != deliveredUnknown || data["partial"] != true || data["retryable"] != false {
+		if data["delivered"] != sessionexec.DeliveredUnknown || data["partial"] != true || data["retryable"] != false {
 			t.Fatalf("partial draft error data=%v (err=%v), want delivered=unknown partial=true retryable=false", data, err)
 		}
 		if detail, _ := data["detail"].(string); !strings.Contains(detail, "输入框") {
@@ -185,7 +188,7 @@ func TestWantedModesKeepAuto(t *testing.T) {
 	n := &Node{}
 	n.localTranscripts.Paths().Replace(map[string]string{"s": path}, nil)
 	n.noteModes("s", "", "auto")
-	n.transcriptMetaCache.Metas().Put(path, quickMeta{size: st.Size(), mtime: st.ModTime(), effort: "medium", effortAt: time.Now().Add(time.Minute)})
+	n.transcriptMetaCache.Metas().Put(path, metadata.FromTail(transcripttail.QuickMeta{Size: st.Size(), Mtime: st.ModTime(), Effort: "medium", EffortAt: time.Now().Add(time.Minute)}))
 	if _, effort := (conversationEditor{n}).WantedModes("s", nil); effort != "auto" {
 		t.Fatalf("auto became %q after the reply", effort)
 	}
@@ -249,7 +252,7 @@ func TestAssistantAppModeWinsOverTranscript(t *testing.T) {
 		t.Fatalf("not persisted with the session state in one write: %+v", got)
 	}
 	resetSettingsBook(n) // the node restarted: only the hub's state is left
-	m := quickMeta{mode: "default", modeAt: time.Now().Add(time.Hour), effort: "low", effortAt: time.Now().Add(time.Hour)}
+	m := metadata.FromTail(transcripttail.QuickMeta{Mode: "default", ModeAt: time.Now().Add(time.Hour), Effort: "low", EffortAt: time.Now().Add(time.Hour)})
 	if mode, effort := n.currentModes(id, m); mode != "acceptEdits" || effort != "high" {
 		t.Fatalf("transcript won over the app: %s %s", mode, effort)
 	}
@@ -383,7 +386,7 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 			return func() {}
 		}},
 		{name: "active hook flight", set: func(n *Node, _ *nodeassistant.Process) func() {
-			return n.hookFlights.enter(id)
+			return n.flow.EnterFlight(id)
 		}},
 		{name: "assistantLife held", set: func(n *Node, _ *nodeassistant.Process) func() {
 			return n.assistantExec().Life().Take(id)

@@ -8,7 +8,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	desktopws "github.com/nwverse/persona/server/internal/node/taskworkspace/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -53,15 +56,10 @@ func codexAppCLIOnDisk() string {
 	return agentPrograms.OnDisk("codex")
 }
 
-// isCodexAppLauncher: name is the Codex App's launcher, not a login shell's of that name.
-func isCodexAppLauncher(name string) bool {
-	return name == codexdesktop.Launcher && !shellLauncherNames()[name]
-}
-
 // startInCodexApp starts a new chat in the Codex App for a start with its launcher; handled false for any other start
 // (and a resume: a chat of the App is continued by a message, codex_desktop.go).
 func (n *Node) startInCodexApp(ctx context.Context, p runtimeStartParams, nameHint string) (s *proto.Session, err error, handled bool) {
-	if !isCodexAppLauncher(p.Launcher) || p.Resume != "" {
+	if !codexAppLauncher(p.Launcher) || p.Resume != "" {
 		return nil, nil, false
 	}
 	s, err = n.newCodexAppChat(ctx, p, nameHint)
@@ -70,12 +68,12 @@ func (n *Node) startInCodexApp(ctx context.Context, p runtimeStartParams, nameHi
 
 func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHint string) (*proto.Session, error) {
 	if n.sessionScope != nil {
-		return nil, refusal("desktop_scope_unavailable", "Desktop sessions are unavailable in a scoped node.", nil)
+		return nil, sessionexec.Refusal("desktop_scope_unavailable", "Desktop sessions are unavailable in a scoped node.", nil)
 	}
 	home := n.codexHome()
 	projectID, err := codexdesktop.ParseProjectID(home, p.DesktopProjectID,
 		func(h string) string { return canonicalCodexHome(h, "") },
-		func(h, id string) string { return codexDesktopProjectID(h, id) },
+		desktopws.ProjectID,
 		func(h string) (codexdesktop.ProjectSnapshot, error) {
 			return codexDesktopProjectSnapshot(h)
 		})
@@ -92,7 +90,7 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 	if err != nil {
 		return nil, err
 	}
-	return n.codexApp.Create(ctx, start, dir, title, p.Prompt, n.state, n, n.codexPool.PublicID, rolloutPath)
+	return n.codexApp.Create(ctx, start, dir, title, p.Prompt, n.state, n, n.codexPool.PublicID, codexhistory.RolloutPath)
 }
 
 // codexAppStartDir is where a new chat of the App runs: dir as for the desktop app's (desktopStartDir: there, or a new

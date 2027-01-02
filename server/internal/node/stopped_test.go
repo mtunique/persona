@@ -8,8 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec/startflow"
+
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
+	"github.com/nwverse/persona/server/internal/node/resident/runtimeowner"
+	"github.com/nwverse/persona/server/internal/node/resident/runtimewire"
+	"github.com/nwverse/persona/server/internal/node/resident/sessionlist"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -25,13 +29,13 @@ func TestStoppedAgentRowIsReadOnly(t *testing.T) {
 			`{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"`+
 				strings.Repeat("done ", 600)+`"}]},"uuid":"a1","parentUuid":"u1"}`) // over the 2 KB a listed session has
 	}
-	n.freshForks = map[string]bool{sidB: true}
-	offlineCache.Lock()
-	offlineCache.at = time.Time{} // scanned now, not from another test's look
-	offlineCache.Unlock()
-	rows := byID(n.sessionList(t.Context(), false))
+	n.sessionLaunch.BranchCreatedLocked(sidB)
+	sessionlist.CachedScan().Lock()
+	sessionlist.CachedScan().Restamp(time.Time{}) // scanned now, not from another test's look
+	sessionlist.CachedScan().Unlock()
+	rows := byID(n.listing().List(t.Context(), false))
 	if s := rows[sidA]; s.Status != proto.StatusOffline || s.Capabilities == nil || s.Capabilities.Send || !s.Capabilities.Read ||
-		!s.Capabilities.Terminal || s.ReadOnlyReason != stoppedReason {
+		!s.Capabilities.Terminal || s.ReadOnlyReason != startflow.StoppedReason {
 		t.Errorf("stopped row = %+v (%+v)", s, s.Capabilities)
 	}
 	if s := rows[sidB]; s.Capabilities != nil || s.ReadOnlyReason != "" {
@@ -62,7 +66,7 @@ func TestRetiredAgentRowUsesSessionHost(t *testing.T) {
 				}
 				row := byID(listSessions(t, n))[sidA]
 				want := &proto.SessionCapabilities{Read: true, Terminal: true, ClaudeTakeover: &proto.ClaudeTakeover{CanResume: true}}
-				if row.SessionID != sidA || row.Status != proto.StatusOffline || !reflect.DeepEqual(row.Capabilities, want) || row.ReadOnlyReason != stoppedReason {
+				if row.SessionID != sidA || row.Status != proto.StatusOffline || !reflect.DeepEqual(row.Capabilities, want) || row.ReadOnlyReason != startflow.StoppedReason {
 					t.Fatalf("retired row: status=%q capabilities=%+v reason=%q", row.Status, row.Capabilities, row.ReadOnlyReason)
 				}
 				closesNothing(t, f)
@@ -84,11 +88,13 @@ func TestStoppedRuntimeRowIsUnchanged(t *testing.T) {
 					`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"`+strings.Repeat("done ", 600)+`"}]},"uuid":"a1","parentUuid":"u1"}`)
 				// A runtime takeover can leave the old terminal in the node's state.
 				recordtest.Put(n.state, sidA, recordtest.Row{Pane: "w1:p1", Launcher: "cc", Cwd: cwd})
-				n.runtimes = newRuntimeRegistry()
+				n.runtimes = newRuntimeDir()
 				if ownership == "known" {
-					n.runtimes.known[sidA] = knownSession{runtime: proto.EnginePaseo, label: "Paseo", at: time.Now()}
+					rememberRuntimeSession(t, n.runtimes, proto.EnginePaseo, "Paseo", sidA)
 				} else {
-					n.runtimes.unlisted = map[string]runtimereg.Unlisted{proto.EnginePaseo: {Set: map[string]bool{sidA: true}}}
+					h := linkRuntime(t, n.runtimes, nil, 0, runtimewire.Hello{Runtime: proto.EnginePaseo})
+					n.runtimes.TakeSessionList(h, runtimeowner.NewListPush(nil).WithExtras(&runtimewire.RowExtras{Unlisted: map[string]bool{sidA: true}, UnlistedSaid: true}), nil)
+					n.runtimes.Remove(h)
 				}
 				row := byID(listSessions(t, n))[sidA]
 				if row.SessionID != sidA || row.Status != proto.StatusOffline || row.Capabilities != nil || row.ReadOnlyReason != "" {
@@ -121,7 +127,7 @@ func TestStoppedAgentTerminalIsTheKeptShell(t *testing.T) {
 	if pane, err := n.terminalPane(t.Context(), sidA); err != nil || pane != "w1:p1" {
 		t.Fatalf("terminal pane = %q, %v", pane, err)
 	}
-	if _, err := n.paneFor(t.Context(), sidA); err == nil {
+	if _, err := n.terminalRoutes().PaneFor(t.Context(), sidA); err == nil {
 		t.Error("send would type into the kept shell")
 	}
 }

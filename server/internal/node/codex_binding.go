@@ -5,17 +5,16 @@ import (
 	"errors"
 	"os"
 
-	"github.com/nwverse/persona/server/internal/node/machineops/launchers"
-
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
-	"github.com/nwverse/persona/server/internal/node/runtimeextras"
-
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
-
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/machineops/launchers"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	termflow "github.com/nwverse/persona/server/internal/node/sessionexec/terminal"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex/metadata"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -47,10 +46,12 @@ func (n *Node) AllowsTranscript(path string) bool { return n.scopedTranscript(pa
 func (n *Node) SameHome(home string) bool {
 	return nodeassistant.SameScopePath(home, n.sessionScope.codex)
 }
-func (n *Node) Take(ctx context.Context, id string) (func(), error) { return n.inputTurn(ctx, id) }
+func (n *Node) Take(ctx context.Context, id string) (func(), error) {
+	return n.execution().InputTurn(ctx, id, &n.sessionLaunch, n.books().Switches())
+}
 func (n *Node) Restrictions(ctx context.Context, id string) (bool, bool) {
-	_, a2a := ctx.Value(a2aIdleKey{}).(bool)
-	return a2a, n.steerBlocked(id)
+	_, a2a := termflow.RelayWake(ctx)
+	return a2a, n.SteerBlocked(id)
 }
 func (n *Node) MachineID() string                     { n.mu.Lock(); defer n.mu.Unlock(); return n.machineID }
 func (n *Node) Origin(id string) string               { return n.assistantOrigin(id) }
@@ -67,14 +68,14 @@ var desktopCatalog = codexdesktop.NewCatalog(func(ctx context.Context, home stri
 	return codexdesktop.ReadAppModels(ctx, home, codexAppCLI)
 })
 
-func (m quickMeta) desktopObservation(src codexdaemon.Source, pass *codexRound) codexdesktop.Observation {
+func desktopObservation(m metadata.Meta, src codexdaemon.Source, pass *codexRound) codexdesktop.Observation {
 	app := pass.rolloutFacts().appThreads(src.Home())[src.Thread()]
-	return codexdesktop.Observe(m.model, m.effort, app.Model, app.Effort, m.modelAt, m.effortAt)
+	return codexdesktop.Observe(m.Tail().Model, m.Tail().Effort, app.Model, app.Effort, m.Tail().ModelAt, m.Tail().EffortAt)
 }
 func (n *Node) Observation(id string, src codexdesktop.Source) codexdesktop.Observation {
 	m := n.metaOf(id)
 	app := codexAppThreads(src.Home())[src.Thread()]
-	return codexdesktop.Observe(m.model, m.effort, app.Model, app.Effort, m.modelAt, m.effortAt)
+	return codexdesktop.Observe(m.Tail().Model, m.Tail().Effort, app.Model, app.Effort, m.Tail().ModelAt, m.Tail().EffortAt)
 }
 func (n *Node) Saved(ctx context.Context, home, thread string) (string, string, bool, error) {
 	rows, err := readCodexThreads(ctx, codexAppDBPath(home), "archived = 0 AND id = '"+thread+"'")
@@ -90,27 +91,25 @@ func (n *Node) Participants(id string) (assistant, guest bool) {
 	return
 }
 func (n *Node) PrepareImages(text string, images []proto.Image) (string, []string, error) {
-	paths, err := n.saveImages(images)
+	paths, err := n.SaveImages(images)
 	if err != nil {
 		return "", nil, err
 	}
 	return n.attachOriginalImageNotes(text, images), paths, nil
 }
 
-func (n *Node) RolloutPath(home, id string) string { return rolloutPathIn(home, id, nil) }
-func (n *Node) ThreadID(home, path string) string  { return rolloutThreadIDIn(home, path, nil) }
-func (n *Node) Invalidate(home string)             { invalidateCodexPaginated(home) }
+func (n *Node) Invalidate(home string) { invalidateCodexPaginated(home) }
 func (n *Node) Selection(id string) (string, string) {
 	m := n.metaOf(id)
-	return m.model, m.effort
+	return m.Tail().Model, m.Tail().Effort
 }
 func (n *Node) Current(path string, st os.FileInfo) (string, string) {
-	m := n.metaNow(path, st)
-	return m.model, m.effort
+	m := n.metadata().Fresh(path, st)
+	return m.Tail().Model, m.Tail().Effort
 }
 func (n *Node) Reload(id string) {
-	if f, err := n.file(id); err == nil {
-		n.refresh(id, f)
+	if f, err := n.files().Open(id); err == nil {
+		n.output().Refresh(id, f)
 	}
 }
 

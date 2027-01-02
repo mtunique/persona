@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 )
 
 // A Claude session already open in another client — Claude's desktop app, a terminal Persona does not drive — is not
@@ -18,7 +19,6 @@ import (
 // session open; the machine's engine (herdr) is not running or not installed.
 const (
 	openElsewhere = "open_elsewhere"
-	engineMissing = "engine_missing"
 )
 
 // claudeOpenElsewhere is the running claude that has session id open, outside any pane Persona drives (callers ask
@@ -215,10 +215,10 @@ func (n *Node) liveClaudeForPID(pid int) (claudeProc, bool) {
 // openElsewhereRefusal is the refusal for a resume of a session open in another client, nil when none has it open,
 // passing over the processes in excludePids (claudeOpenElsewhereExcept). Its words name no device. The `where` value
 // and the fallback wording are the Claude driver's; the node attaches the RPC vocabulary and pid data.
-func (n *Node) openElsewhereRefusal(id string, excludePids ...int) error {
+func (n *Node) OpenElsewhereRefusal(id string, excludePids ...int) error {
 	pid, where, ok := n.claudeOpenElsewhereExcept(id, excludePids...)
 	if !ok {
 		return nil
 	}
-	return refusal(openElsewhere, claude.OpenElsewhereMessage(where), map[string]any{"pid": pid, "where": where})
+	return sessionexec.Refusal(openElsewhere, claude.OpenElsewhereMessage(where), map[string]any{"pid": pid, "where": where})
 }

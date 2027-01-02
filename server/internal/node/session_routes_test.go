@@ -15,6 +15,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/machineops/doctor"
+	"github.com/nwverse/persona/server/internal/node/resident/sessionlist"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -154,7 +156,7 @@ func TestSessionRoutesMultipleAppServersSameHomeOnly(t *testing.T) {
 	fixtureOwner(t, n, home2, "as-other-home", thread, true)
 	pubID := n.codexPool.PublicID(home1, thread)
 	// Doctor reports multi-app-server sessions even before sessions.list populates n.codexPool.threads.
-	if docList := n.doctorSessionRoutesList(); len(docList) != 1 || docList[0].SessionID != pubID || len(docList[0].Routes) != 2 {
+	if docList := n.routes().DoctorSessionRoutesList(); len(docList) != 1 || docList[0].SessionID != pubID || len(docList[0].Routes) != 2 {
 		t.Fatalf("doctorSessionRoutesList before list = %+v, want 1 entry for %s with 2 routes", docList, pubID)
 	}
 	all := listed(t, n)
@@ -207,18 +209,14 @@ func TestSessionRoutesMultipleRuntimesSameSession(t *testing.T) {
 		{"session_id": "pi-shared", "agent": "pi", "title": "Shared", "cwd": "/w/app", "status": "offline", "updated_at": tB},
 	}})
 	waitFor(t, "both runtimes registered", func() bool {
-		n.runtimes.mu.Lock()
-		nconns := len(n.runtimes.conns)
+		peers := n.runtimes.Candidates()
 		listedCount := 0
-		for _, h := range n.runtimes.conns {
-			h.mu.Lock()
-			if len(h.sessions) > 0 {
+		for _, p := range peers {
+			if len(p.Conn().Rows()) > 0 {
 				listedCount++
 			}
-			h.mu.Unlock()
 		}
-		n.runtimes.mu.Unlock()
-		return nconns == 2 && listedCount == 2
+		return len(peers) == 2 && listedCount == 2
 	})
 	routes, present := wireRoutesOf(t, listed(t, n)["pi-shared"])
 	if !present {
@@ -255,7 +253,7 @@ func TestDoctorListsMultiRouteSessions(t *testing.T) {
 		RuntimeSock:     filepath.Join(n.dir, "r.sock"),
 		ClaudeConfigDir: filepath.Join(n.home, ".claude"),
 		ClaudeProbe:     func(context.Context) (string, bool) { return "2.1.5", false },
-		SessionRoutes:   n.sessionRoutesCheckIn,
+		SessionRoutes:   n.routes().SessionRoutesCheckIn,
 	}
 	n.doctorAt = func() doctor.Options { return fastOpts }
 
@@ -313,7 +311,7 @@ func TestDoctorListsMultiRouteSessions(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(sockDir) })
 	sockPath := filepath.Join(sockDir, "n.sock")
-	if _, err := sessionRoutesFromNode(sockPath)(context.Background()); err == nil {
+	if _, err := sessionlist.SessionRoutesFromNode(sockPath)(context.Background()); err == nil {
 		t.Fatal("missing node.sock unexpectedly succeeded")
 	}
 	ln, err := net.Listen("unix", sockPath)
@@ -330,7 +328,7 @@ func TestDoctorListsMultiRouteSessions(t *testing.T) {
 			go n.serveSock(context.Background(), c)
 		}
 	}()
-	got, err := sessionRoutesFromNode(sockPath)(context.Background())
+	got, err := sessionlist.SessionRoutesFromNode(sockPath)(context.Background())
 	if err != nil {
 		t.Fatalf("sessionRoutesFromNode: %v", err)
 	}
@@ -344,19 +342,19 @@ func TestDoctorListsMultiRouteSessions(t *testing.T) {
 func TestSessionRoutesLoneRuntimeAndTerminal(t *testing.T) {
 	n := runtimeListNode(t, 3)
 	at := listT0.Add(time.Hour)
-	idx := n.collectSessionRoutes(map[string]host.Agent{
+	idx := n.routes().CollectSessionRoutes(map[string]host.Agent{
 		listID(1): {PaneID: "herdr:w1:p1", AgentStatus: proto.StatusWorking, LastTextAt: at},
 		listID(2): {PaneID: "herdr:w1:p2", AgentStatus: proto.StatusOffline},
 	})
 	want := []proto.SessionRoute{
 		{Kind: proto.SessionRouteRuntime, ID: proto.SessionRouteID(listID(1)), Live: true, LastActive: listT0.Add(time.Minute)},
-		{Kind: proto.SessionRouteTerminal, ID: terminalRouteID("herdr:w1:p1"), Live: true, LastActive: at},
+		{Kind: proto.SessionRouteTerminal, ID: sessionexec.TerminalRouteID("herdr:w1:p1"), Live: true, LastActive: at},
 	}
-	if got := idx.routesFor(listID(1), ""); !slices.Equal(got, want) {
+	if got := idx.RoutesFor(listID(1), ""); !slices.Equal(got, want) {
 		t.Errorf("routes = %+v, want %+v", got, want)
 	}
 	for _, id := range []string{listID(0), listID(2)} {
-		if got := idx.routesFor(id, ""); got != nil {
+		if got := idx.RoutesFor(id, ""); got != nil {
 			t.Errorf("%s: routes = %+v, want none", id, got)
 		}
 	}

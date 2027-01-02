@@ -11,6 +11,7 @@ import dagger.hilt.components.SingletonComponent
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
 import persona.core.data.ChatDataRepositories
+import persona.core.data.ProjectionAdapters
 import persona.core.data.ScopedHubData
 import persona.core.data.PersistentChatRecoveryService
 import persona.core.data.askerCache
@@ -113,8 +114,10 @@ internal suspend fun createChatWiring(
             onPairingExpired = { if (current()) connection.revoke() }, isCurrent = ::current,
             onHeld = { session, held -> if (current()) repositories.sessions.showHeld(session, held) })
     }
+    val http = HttpChatActions(connection)
+    val actions = if (ProjectionAdapters.enabled) ProjectionAdapters.sessionActions(http, connection) else http
     return ChatAppBindings(data.scope, data.coroutineScope, data.drafts, group,
-        repositories.chats.trackActions(HttpChatActions(connection)), repositories.chats.trackComposer(composer),
+        repositories.chats.trackActions(actions), repositories.chats.trackComposer(composer),
         PersistentChatRecoveryService(HttpChatRecoveryService(connection), data.operations, HubChatTransport(connection)),
         RoutedAssistantManagement(data, connection, ::current), data.messages,
         mainUploadTarget = { data.messages.prepareMainConversation() },
@@ -276,7 +279,6 @@ private class RoutedAssistantManagement(
     override suspend fun runTask(id: String) = api().runTask(id)
     override suspend fun freshTask(id: String) = api().freshTask(id)
     override suspend fun previewCron(expression: String) = api().previewCron(expression)
-    override suspend fun revokeTaskStartGrant(id: String, kind: String?) = api().revokeTaskStartGrant(id, kind)
     override suspend fun skipNextTask(id: String, at: String) = api().skipNextTask(id, at)
     override suspend fun clearSkipNextTask(id: String, at: String, token: String) = api().clearSkipNextTask(id, at, token)
     override suspend fun runs() = api().runs()

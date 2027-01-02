@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/federation"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/taskcaps"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/memtrim"
@@ -157,6 +158,7 @@ type busState struct {
 	epochs         bus.EpochTracker
 	handover       bus.HandoverHold
 	childProbation hubedge.ChildProbationTracker
+	initialHello   httpauth.ManagerHello[busPresence]
 	moduleHold     taskcaps.ModuleHold
 	features       taskcaps.FeatureNotifier // tells the apps of features other than their hello's (hello.go)
 }
@@ -208,7 +210,7 @@ type busConn struct {
 	replaced bool // a newer connection of the identity took over
 	ended    bool
 	// The two reported views expire with the connection.
-	inboxNeedsYou inboxCounts
+	inboxNeedsYou federation.InboxCounts
 	countsView    json.RawMessage
 
 	// roster is the managers event on its way to it (sendRoster): the newest list, its number and the one sent last.
@@ -274,7 +276,7 @@ func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request, roles ...string)
 		h.securityError(w, r, http.StatusForbidden, "tls_required", 0)
 		return db.BusIdentity{}, false
 	}
-	if public && h.authRateLimited(w, r, false) {
+	if public && h.failureBudget().RateLimited(w, r, false) {
 		return db.BusIdentity{}, false
 	}
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -638,8 +640,7 @@ func (h *Hub) resumeBusEpochs() {
 }
 
 func (h *Hub) swapActiveBusConnLocked(c *busConn, p busPresence, epoch int64) (old *busConn, prev busPresence, reason string) {
-	old = h.bus.current[c.ident.ID]
-	if old != nil {
+	if old = h.bus.current[c.ident.ID]; old != nil {
 		prev = old.presence
 	}
 	if old == c {
@@ -775,6 +776,7 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 	}
 	old, prevPresence, closeReason := h.swapActiveBusConnLocked(c, p, epoch)
 	h.bus.mu.Unlock()
+	h.bus.initialHello.Changed() // capabilities are visible; never wait on the bus reader
 	c.once.Do(func() { close(c.helloed) })
 	if staleProb != nil {
 		staleProb.close(bus.CloseReplaced, "superseded probation")
@@ -921,6 +923,7 @@ func (h *Hub) handleManagerHandover(ctx context.Context, c *busConn, p assistant
 		}
 		curPresence := c.presence
 		h.bus.mu.Unlock()
+		h.bus.initialHello.Changed() // promotion publishes capabilities without another hello
 		if old != nil && old != c {
 			old.close(bus.CloseReplaced, cmp.Or(closeReason, "handover confirmed"))
 		}
@@ -1006,7 +1009,7 @@ func (h *Hub) busEnded(c *busConn) {
 	c.ended = true
 	current := h.bus.current[c.ident.ID] == c
 	if current && c.ident.Role != bus.RoleComponent {
-		h.extLost.lost(c.ident.ID, time.Now()) // as it goes off the bus: its extensions may still call (extensions_proof.go)
+		h.extProofs.Lost(c.ident.ID, time.Now()) // as it goes off the bus: its extensions may still call (extensions_proof.go)
 	}
 	if current {
 		delete(h.bus.current, c.ident.ID)
@@ -1029,7 +1032,7 @@ func (h *Hub) busEnded(c *busConn) {
 		h.dropLeftManager(c.ident.ID)
 	}
 	h.forgetDevicesSentConn(c)
-	h.retireRelays(c.ident.ID, c) // its idle relay streams (extensions_relays.go)
+	h.ext.relays.Retire(c.ident.ID, c) // its idle relay streams (extensions_relays.go)
 	if current {
 		h.busSlog().Info("bus: disconnected", slog.String("event", "disconnected"), slog.String("manager", c.ident.ID))
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1257,7 +1260,7 @@ func (h *Hub) busHangUp(id string, code websocket.StatusCode, reason string) {
 		if c.ident.ID == id {
 			c.replaced, cut = true, append(cut, c)
 			if h.bus.current[id] == c && c.ident.Role != bus.RoleComponent {
-				h.extLost.lost(id, time.Now())
+				h.extProofs.Lost(id, time.Now())
 			}
 		}
 	}
@@ -1348,7 +1351,7 @@ func (h *Hub) revokeBusToken(ctx context.Context, id string) (bool, error) {
 	h.clearModuleHold(id, true)
 	h.listReads.ForgetManager(id)
 	h.ownersChanged()      // the roster kept (ownership.go) no longer has it
-	h.extRoster.forget(id) // not in the roster any more, from now on (extensions_proof.go)
+	h.extProofs.Forget(id) // not in the roster any more, from now on (extensions_proof.go)
 	h.releaseComponentPrefixes(id)
 	h.busHangUp(id, bus.CloseRevoked, "its token was revoked")
 	return ok, nil

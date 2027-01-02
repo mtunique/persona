@@ -18,9 +18,13 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/reclaim"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/inputwire"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
+	termflow "github.com/nwverse/persona/server/internal/node/sessionexec/terminal"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex/metadata"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -36,7 +40,7 @@ func (n *Node) ownLauncher(id string) (string, bool) {
 	if st, ok := n.state.Get(id); ok && st.Launcher() != "" {
 		return st.Launcher(), true
 	}
-	if s, _, listed := n.runtimes.rowOf(id); listed && s.Launcher != "" {
+	if s, _, listed := n.runtimes.RowOf(id); listed && s.Launcher != "" {
 		return s.Launcher, true
 	}
 	if l := n.inferLauncher(id); l != "" {
@@ -52,7 +56,7 @@ func (n *Node) ownLauncher(id string) (string, bool) {
 // agent's.
 func (n *Node) switchCwd(id string, a host.Agent) string {
 	st, _ := n.state.Get(id)
-	return modelswitch.ProjectCwd(n.transcriptPath(id), st.Cwd(), a.Cwd, n.metaOf(id).cwd)
+	return modelswitch.ProjectCwd(n.TranscriptPath(id), st.Cwd(), a.Cwd, n.metaOf(id).Tail().Cwd)
 }
 
 // checkSwitchLauncher checks that launcher can resume session id: it is on this computer, runs Claude Code, takes
@@ -64,13 +68,13 @@ func (n *Node) checkSwitchLauncher(ctx context.Context, id, launcher, model stri
 		return "", false, err
 	}
 	if rid != "" {
-		return "", false, refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s belongs to a runtime, not to Claude Code", launcher), nil)
+		return "", false, sessionexec.Refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s belongs to a runtime, not to Claude Code", launcher), nil)
 	}
-	if isDesktopLauncher(launcher) {
-		return "", false, refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s starts a new session in Claude's desktop app, not this one in its terminal", launcher), nil)
+	if desktopLauncher(launcher) {
+		return "", false, sessionexec.Refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s starts a new session in Claude's desktop app, not this one in its terminal", launcher), nil)
 	}
 	if agent := n.launcherModelsAgent(ctx, launcher, ""); agent != "claude" {
-		return "", false, refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s runs %s, not Claude Code", launcher, agent), nil)
+		return "", false, sessionexec.Refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s runs %s, not Claude Code", launcher, agent), nil)
 	}
 	if err := n.launcherTakes(ctx, launcher, model); err != nil {
 		return "", false, err
@@ -83,7 +87,7 @@ func (n *Node) checkSwitchLauncher(ctx context.Context, id, launcher, model stri
 func (n *Node) launcherTakes(ctx context.Context, launcher, model string) error {
 	if model != "" {
 		if _, err := n.launcherModelCheck(ctx, launcher, model); err != nil {
-			return refusal(proto.CodeSwitchModelLocked, fmt.Sprintf("launcher %s would not run model %s: %v", launcher, model, err), nil)
+			return sessionexec.Refusal(proto.CodeSwitchModelLocked, fmt.Sprintf("launcher %s would not run model %s: %v", launcher, model, err), nil)
 		}
 	}
 	return nil
@@ -94,11 +98,11 @@ func (n *Node) launcherTakes(ctx context.Context, launcher, model string) error 
 // an older point. A directory that cannot be told (known false) passes: its start fails safely and the switch rolls
 // back. So does a session with no transcript yet (it starts under its id).
 func (n *Node) checkSwitchConfigDir(id, launcher, dir string, known bool) error {
-	msg := modelswitch.CheckSwitchConfigDir(id, n.transcriptPath(id), launcher, dir, known, n.logf)
+	msg := modelswitch.CheckSwitchConfigDir(id, n.TranscriptPath(id), launcher, dir, known, n.logf)
 	if msg == "" {
 		return nil
 	}
-	return refusal(proto.CodeSwitchConfigDir, msg, nil)
+	return sessionexec.Refusal(proto.CodeSwitchConfigDir, msg, nil)
 }
 
 // loginShellConfigDir is $CLAUDE_CONFIG_DIR of the interactive login shell ("" when it sets none), and whether the
@@ -165,18 +169,18 @@ func (n *Node) switchModel(launcher, cwd, dir string, dirKnown bool) (string, bo
 }
 
 func pickModelRefusal(launcher string) error {
-	return refusal(proto.CodeSwitchPickModel, fmt.Sprintf("what launcher %s runs by default cannot be seen: pick one of its models", launcher), nil)
+	return sessionexec.Refusal(proto.CodeSwitchPickModel, fmt.Sprintf("what launcher %s runs by default cannot be seen: pick one of its models", launcher), nil)
 }
 
 // ranExecution is what session id runs now on its own launcher, to bring it back with after a failed switch: the model
 // last switched to from the app (model_switch.go's /model, kept for the node's lifetime), else the record's (prev; ""
 // lets --resume bring back the model the conversation last ran), and the mode a plan goes on in. Not the transcript's
 // model: a gateway may answer under another name than the id it takes.
-func (n *Node) ranExecution(id string, prev *record.LaunchRestore) modelExecution {
-	return modelExecution{Execution: modelswitch.RanExecution(modelswitch.SourceModel{
+func (n *Node) ranExecution(id string, prev *record.LaunchRestore) modelswitch.Execution {
+	return modelswitch.RanExecution(modelswitch.SourceModel{
 		ModelSource: prev.ModelSource(), Model: prev.Model(), ModelFingerprint: prev.ModelFingerprint(),
 		PlanThen: prev.PlanThen(), DispatchReadonly: prev.DispatchReadonly(),
-	}, n.pickedModel(id))}
+	}, n.pickedModel(id))
 }
 
 func (c claudeCLI) Own(id string) (string, bool) { return c.n.ownLauncher(id) }
@@ -186,7 +190,7 @@ func (c claudeCLI) Busy(ctx context.Context, id string) string { return c.n.swit
 func (c claudeCLI) Folder(id string, a host.Agent) string { return c.n.switchCwd(id, a) }
 
 func (c claudeCLI) StillOpen(id string) error {
-	if c.n.openElsewhereRefusal(id) != nil {
+	if c.n.OpenElsewhereRefusal(id) != nil {
 		return errors.New("a claude still has the conversation open")
 	}
 	return nil
@@ -198,8 +202,8 @@ func (c claudeCLI) CheckBack(ctx context.Context, id, own string) error {
 }
 
 func (c claudeCLI) RanWith(id string, prev record.View) switchflow.Ran {
-	r := c.n.resumeWith(id, sendOpts{})
-	return switchflow.NewRan(r.mode, r.effort, claudeRelaunch{c.n.ranExecution(id, prev.LaunchRestore()).Execution}, r.mode)
+	r := c.n.resumeWith(id, inputwire.SendOptions{})
+	return switchflow.NewRan(r.mode, r.effort, claudeRelaunch{c.n.ranExecution(id, prev.LaunchRestore())}, r.mode)
 }
 
 // ComeBack brings the agent back as a launcher switch does (#5035): the model it last switched to, its modes, and the
@@ -220,8 +224,8 @@ func (c claudeCLI) CheckLauncher(ctx context.Context, launcher, model string) er
 	if err := c.n.launcherRuns(ctx, launcher, "claude"); err != nil {
 		return err
 	}
-	if err := c.n.codexFunctionLauncher(ctx, launcher, true); err != nil {
-		return refusal(proto.CodeSwitchOtherAgent, err.Error(), nil)
+	if err := c.n.codexCommands().FunctionLauncher(ctx, launcher, true); err != nil {
+		return sessionexec.Refusal(proto.CodeSwitchOtherAgent, err.Error(), nil)
 	}
 	return c.n.launcherTakes(ctx, launcher, model)
 }
@@ -248,13 +252,13 @@ func (c claudeCLI) Parked(ctx context.Context, p *switchflow.Plan, id string) (c
 	if !nodeclient.ValidSessionID(id) {
 		return "", "", "not a Claude Code session"
 	}
-	if n.transcriptPath(id) == "" {
+	if n.TranscriptPath(id) == "" {
 		return "", "", "its transcript is gone"
 	}
 	if _, live := n.agent(id); live {
 		return "", "", "it runs"
 	}
-	if r := n.openElsewhereRefusal(id); r != nil {
+	if r := n.OpenElsewhereRefusal(id); r != nil {
 		return "", "", r.Error()
 	}
 	if cwd, why = modelswitch.ParkedFolder(n.switchCwd(id, host.Agent{})); why != "" {
@@ -292,7 +296,7 @@ func (c claudeCLI) StartLeg(ctx context.Context, m *switchflow.Move, h *recordwi
 	} else {
 		id = newUUID()
 		_, err := n.start(ctx, cwd, ps.Launcher, prompt, "", workspace, m.Mode(), ps.Effort, "", id, "claude", freshExecution(m))
-		if err != nil && !maybeDelivered(err) {
+		if err != nil && !sessionexec.MaybeDelivered(err) {
 			n.state.TransferEngineHistory(id, nil)
 		}
 		if err != nil {
@@ -311,15 +315,15 @@ func (c claudeCLI) StartLeg(ctx context.Context, m *switchflow.Move, h *recordwi
 // firstPromptHeldBack: session id's start, from began on, did not type its first message (a dialog of claude's own
 // had the keyboard, held for it or not, the ultracode command may sit in the box: firstPrompt, start).
 func (n *Node) firstPromptHeldBack(id string, began time.Time) bool {
-	lost, ok := n.lostFirst.get(id)
-	return ok && !lost.at.Before(began) && (lost.why == lostDialog || lost.why == lostDialogHeld || lost.why == lostUltracode)
+	lost, ok := n.lostFirst.Get(id)
+	return ok && !lost.Since().Before(began) && (lost.Reason() == termflow.LostDialog || lost.Reason() == termflow.LostDialogHeld || lost.Reason() == lostUltracode)
 }
 
 func (c claudeCLI) AcceptedModel(m *switchflow.Move, newID string) {
 	switchConnection{c.n}.NoteSwitchedModel(newID, m.Pick())
 }
 
-func (c claudeCLI) Off(id string) bool { return c.n.offLauncher(id) }
+func (c claudeCLI) Off(id string) bool { return c.n.OffLauncher(id) }
 
 // PlanLauncher works out the conversation's directory, the launcher's checks, and the model to start with when none was
 // picked.
@@ -337,7 +341,7 @@ func (c claudeCLI) PlanLauncher(ctx context.Context, id string, site switchflow.
 	}
 	st, _ := n.state.Get(id)
 	run := modelswitch.Execution{Source: st.ModelSource(), Model: ps.Model, PlanThen: n.planThen(id)}
-	if run.Model == "" && st.Launcher() == ps.Launcher && n.offLauncher(id) {
+	if run.Model == "" && st.Launcher() == ps.Launcher && n.OffLauncher(id) {
 		run.Model = st.Model()
 	}
 	if run.Model == "" {
@@ -372,7 +376,7 @@ func (c claudeCLI) Relaunch(ctx context.Context, id, launcher, cwd, workspace st
 // Starting again for a mode no key reaches (switchflow.Restarter).
 
 func (c claudeCLI) Turn(ctx context.Context, id string) (func(), error) {
-	return c.n.inputTurn(ctx, id)
+	return c.n.execution().InputTurn(ctx, id, &c.n.sessionLaunch, c.n.books().Switches())
 }
 
 func (c claudeCLI) Process(ctx context.Context, id string) switchflow.Process {
@@ -384,7 +388,7 @@ func (c claudeCLI) Process(ctx context.Context, id string) switchflow.Process {
 // the terminal host when sure.
 func (c claudeCLI) Gone(ctx context.Context, id string, t switchflow.RestartTicket, sure bool) (why, code string, err error) {
 	n := c.n
-	hp, hs := n.hooks.Process(id)
+	hp, hs := n.flow.Turns().Process(id)
 	a, _ := n.agent(id)
 	why, code = t.Gone(processAlive(t.Proc().PID(), t.Proc().Start()), a.PaneID, hp, hs, hp > 0 && processAlive(hp, hs))
 	if why != "" || !sure || t.Proc().PID() > 0 {
@@ -409,7 +413,7 @@ func (c claudeCLI) Allowed(id string) error {
 
 func (c claudeCLI) SignedIn(ctx context.Context, id, own string) error {
 	prev, _ := c.n.state.Get(id)
-	return c.n.claudeStartSignInRefusal(ctx, own, modelExecution{Execution: c.n.ranExecution(id, prev.LaunchRestore()).Execution})
+	return c.n.claudeStartSignInRefusal(ctx, own, modelExecution{Execution: c.n.ranExecution(id, prev.LaunchRestore())})
 }
 
 func (c claudeCLI) AtRest(ctx context.Context, id, pane string) error {
@@ -420,7 +424,7 @@ func (c claudeCLI) AtRest(ctx context.Context, id, pane string) error {
 		}
 		return nil
 	}
-	if n.terminalAwaitingInput(id) || n.agentsListRefusal(id) != nil || n.isDriving(id) {
+	if n.terminalAwaitingInput(id) || n.AgentsListRefusal(id) != nil || n.isDriving(id) {
 		return switchflow.ErrRestartLater
 	}
 	if a, err := n.terminalEdits().RefreshAgent(ctx, id, pane); err != nil || !modelpool.ModelAtRest(a.AgentStatus) {
@@ -430,7 +434,7 @@ func (c claudeCLI) AtRest(ctx context.Context, id, pane string) error {
 }
 
 func (c claudeCLI) BoxFree(ctx context.Context, _, pane string) error {
-	if err := c.n.checkPaneFor(ctx, pane, "claude", sendOpts{readBox: true}); err != nil {
+	if err := c.n.terminalInput().Check(ctx, pane, c.n.cli("claude"), inputwire.SendOptions{ReadBox: true}); err != nil {
 		return switchflow.ErrRestartLater
 	}
 	return nil
@@ -456,14 +460,6 @@ func (n *Node) reportModeRestart(id, mode, outcome, reason string) {
 	_ = n.peer.Notify(proto.EventModeRestart, proto.ModeRestartEvent{SessionID: id, Mode: mode, Outcome: outcome, Reason: reason})
 }
 
-// errRestartProcessUnknown: Allow All by a restart is refused where Persona cannot tell which claude process the pick
-// is for, so it could not tell when that process is gone (#10296). Coded so the hub returns 409 instead of 502.
-var errRestartProcessUnknown = refusal(
-	proto.CodeModesProcessUnknown,
-	"Persona cannot tell which Claude Code process runs this session, so it cannot restart it in Full access; check the terminal or stop and resume the session, then try again",
-	map[string]any{"delivered": "none", "retryable": true},
-)
-
 // needsModeRestart: mode can reach session id's running agent only by starting it again (Allow All for a claude whose
 // process has no bypass flag).
 func (n *Node) needsModeRestart(id, mode string) bool {
@@ -475,10 +471,10 @@ func (n *Node) needsModeRestart(id, mode string) bool {
 }
 
 func (n *Node) canBypassKnownIn(ctx context.Context, id string, pass *claudeRound) (canBypass, known bool) {
-	if n.hooks.CanBypass(id) {
+	if n.flow.Turns().CanBypass(id) {
 		return true, true
 	}
-	if hp, hs := n.hooks.Process(id); hp > 0 && processAlive(hp, hs) {
+	if hp, hs := n.flow.Turns().Process(id); hp > 0 && processAlive(hp, hs) {
 		return false, true
 	}
 	var proc claude.LiveProc
@@ -488,9 +484,9 @@ func (n *Node) canBypassKnownIn(ctx context.Context, id string, pass *claudeRoun
 		pid, start := n.agentProcessIn(id, pass)
 		proc = claude.NewLiveProc(pid, start, "", 0, nil)
 	}
-	if proc.PID() > 0 && n.hooks != nil {
-		n.hooks.Agent(id, proc.PID(), proc.Start(), time.Now())
-		if n.hooks.CanBypass(id) {
+	if proc.PID() > 0 && n.flow.Turns() != nil {
+		n.flow.Turns().Agent(id, proc.PID(), proc.Start(), time.Now())
+		if n.flow.Turns().CanBypass(id) {
 			return true, true
 		}
 	}
@@ -541,22 +537,22 @@ func (n *Node) switchActivity(id string) string {
 // where the session list leaves out the ones started over a day ago (backgroundTasks); a session whose process is not
 // known gets that rule. A transcript whose first read has not finished counts as busy: what runs is not known yet.
 func (n *Node) backgroundWork(id string) string {
-	p := n.transcriptPath(id)
+	p := n.TranscriptPath(id)
 	fi, err := os.Stat(p)
 	if err != nil {
 		return "" // no transcript
 	}
-	m := n.meta(p, fi)
+	m := n.metadata().Read(p, fi)
 	c := 0
-	if !m.bgWait {
+	if !m.Pending() {
 		c = n.liveBackground(p, n.ultraSwitches().Since(id))
 	}
 	wf, sub := n.backgroundAgents(id, m, false)
-	return modelswitch.BackgroundWorkDecision(m.bgWait, c, wf, sub, m.loop != nil)
+	return modelswitch.BackgroundWorkDecision(m.Pending(), c, wf, sub, m.Loop() != nil)
 }
 
 // backgroundAgents says whether session id has a workflow running, and a subagent (background: one in the background).
-func (n *Node) backgroundAgents(id string, m quickMeta, background bool) (workflow, sub bool) {
+func (n *Node) backgroundAgents(id string, m metadata.Meta, background bool) (workflow, sub bool) {
 	s := proto.Session{SessionID: id}
 	n.setBackground(&s, m)
 	workflow = slices.ContainsFunc(s.Workflows, func(w proto.Workflow) bool { return w.Running })
@@ -565,7 +561,7 @@ func (n *Node) backgroundAgents(id string, m quickMeta, background bool) (workfl
 
 // turnOver: session id's Claude Code in a pane is at rest as far as the node knows (its turn ended: not working, not
 // waiting on the user, not starting or moving to another launcher). From what the node holds, without asking the host.
-func (n *Node) turnOver(id string) bool {
+func (n *Node) TurnOver(id string) bool {
 	a, ok := n.agent(id)
 	return modelswitch.TurnOver(a.Agent, ok, a.AgentStatus, n.switching().UnderWay(id))
 }
@@ -573,35 +569,33 @@ func (n *Node) turnOver(id string) bool {
 // backgroundRuns: session id is known to have background work running: a background command, a workflow or a
 // background subagent. False while that is not known (the transcript's background work still being read): a Stop on a
 // session at rest is then answered as it always was.
-func (n *Node) backgroundRuns(id string) bool {
-	p := n.transcriptPath(id)
+func (n *Node) BackgroundRuns(id string) bool {
+	p := n.TranscriptPath(id)
 	fi, err := os.Stat(p)
 	if err != nil {
 		return false
 	}
-	m := n.meta(p, fi)
-	_, _, _, pending := n.backgroundTasks(p)
-	if m.bgWait || pending {
+	m := n.metadata().Read(p, fi)
+	_, _, _, pending := n.metadata().BackgroundTasks(p)
+	if m.Pending() || pending {
 		return false
 	}
 	wf, sub := n.backgroundAgents(id, m, true)
-	return modelswitch.BackgroundRunsDecision(m.bgWait, pending, n.liveBackground(p, n.ultraSwitches().Since(id)), wf, sub)
+	return modelswitch.BackgroundRunsDecision(m.Pending(), pending, n.liveBackground(p, n.ultraSwitches().Since(id)), wf, sub)
 }
 
 // liveBackground counts the background commands and monitors path's transcript has going (its last scan, brought up
 // to date): those started since its process did (since), or within a day when that is not known; a Monitor past its
 // expiry has stopped. Background subagents and workflows are counted elsewhere (backgroundWork).
 func (n *Node) liveBackground(path string, since time.Time) int {
-	_, _, _, pending := n.backgroundTasks(path)
+	_, _, _, pending := n.metadata().BackgroundTasks(path)
 	n.mu.Lock()
 	sc := n.transcriptMetaCache.Scans().Value(path)
 	n.mu.Unlock()
 	if sc == nil {
 		return modelswitch.CountLiveBackground(nil, pending, since, time.Now())
 	}
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
-	return modelswitch.CountLiveBackground(sc.meta.Background, pending || sc.pending, since, time.Now())
+	return sc.CountLive(pending, since)
 }
 
 // Which claude process runs a session.
@@ -622,7 +616,7 @@ func liveClaudeCanBypass(p claude.LiveProc) bool {
 }
 
 func (n *Node) agentProcessIn(id string, pass *claudeRound) (pid int, start string) {
-	if pid, start := n.hooks.Process(id); pid > 0 && processAlive(pid, start) {
+	if pid, start := n.flow.Turns().Process(id); pid > 0 && processAlive(pid, start) {
 		return pid, start
 	}
 	if c, ok := n.liveClaudeByIDIn(id, pass); ok {
@@ -708,14 +702,14 @@ func (n *Node) liveClaudeProcessInfo(ctx context.Context, id string) claude.Live
 	if a, ok := n.agent(id); ok && a.PaneID != "" {
 		pane, paneLive = a.PaneID, true
 	} else if pane = n.paneFromMetadata(id); pane == "" {
-		if p, err := n.paneFor(ctx, id); err == nil {
+		if p, err := n.terminalRoutes().PaneFor(ctx, id); err == nil {
 			pane = p
 		}
 	}
 	if pane == "" {
 		return n.findLiveClaudeBySessionID(id, "", "")
 	}
-	transcriptPath := n.transcriptPath(id)
+	transcriptPath := n.TranscriptPath(id)
 	var hostPIDs []int
 	rawByHost := map[int]herdr.Process{}
 	var raw herdr.Process // the pane's claude as the terminal host names it, exact when its own argv names id
@@ -813,7 +807,7 @@ func (n *Node) findLiveClaudeBySessionID(id, wantPane, wantNS string) claude.Liv
 	if !ok {
 		return claude.LiveProc{}
 	}
-	transcriptPath := n.transcriptPath(id)
+	transcriptPath := n.TranscriptPath(id)
 	var matches []claude.LiveCandidate
 	for pid, argv := range procs {
 		argID, ok := claude.ArgvSession(argv, validID)

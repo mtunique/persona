@@ -5,6 +5,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/ultracode"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/inputwire"
+	termflow "github.com/nwverse/persona/server/internal/node/sessionexec/terminal"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex/metadata"
 )
 
 // ultraSwitches acts on the ultracode switches of this connection's sessions.
@@ -22,14 +25,14 @@ type ultracodePort struct {
 func (p ultracodePort) IsAssistant(id string) bool { return p.n.isAssistantSessionIn(id, p.pass) }
 
 func (p ultracodePort) Evidence(id string) ultracode.Evidence {
-	var m quickMeta
+	var m metadata.Meta
 	path := p.n.transcriptPathIn(id, p.pass)
 	if path != "" {
-		if st, err := p.pass.files().stat(path); err == nil {
-			m = p.n.meta(path, st)
+		if st, err := p.pass.files().Stat(path); err == nil {
+			m = p.n.metadata().Read(path, st)
 		}
 	}
-	return ultracode.NewEvidence(path, m.ultracode, m.ultracodeAt, m.version, m.versionAt, p.n.shownModel(id, m.model), m.bgWait)
+	return ultracode.NewEvidence(path, m.Tail().Ultracode, m.Tail().UltracodeAt, m.Tail().Version, m.Tail().VersionAt, p.n.shownModel(id, m.Tail().Model), m.Pending())
 }
 
 func (p ultracodePort) Agent(id string) (host.Agent, bool) { return p.n.agent(id) }
@@ -43,11 +46,11 @@ func (p ultracodePort) IsGuest(ctx context.Context, id string) (bool, error) {
 }
 
 func (p ultracodePort) InputTurn(ctx context.Context, id string) (func(), error) {
-	return p.n.inputTurn(ctx, id)
+	return p.n.execution().InputTurn(ctx, id, &p.n.sessionLaunch, p.n.books().Switches())
 }
 
 func (p ultracodePort) Pane(ctx context.Context, id string) (string, error) {
-	pane, err := p.n.paneFor(ctx, id)
+	pane, err := p.n.terminalRoutes().PaneFor(ctx, id)
 	if err != nil {
 		return "", p.n.noPaneForModes(id)
 	}
@@ -59,14 +62,14 @@ func (p ultracodePort) Notify(asked bool) {
 		p.n.notifySessions()
 		return
 	}
-	list, incomplete := p.n.sessionListWithCompleteness(context.Background(), false)
-	p.n.publish(list, incomplete)
+	list, incomplete := p.n.listing().Snapshot(context.Background(), false)
+	p.n.publisher().Publish(list, incomplete)
 }
 
-func (p ultracodePort) DrivesScreen(pane string) bool { return p.n.typesInto(pane) }
+func (p ultracodePort) DrivesScreen(pane string) bool { return p.n.paneIO().TypesInto(pane) }
 
 func (p ultracodePort) CheckBox(ctx context.Context, pane string) error {
-	return p.n.checkPaneFor(ctx, pane, "claude", sendOpts{})
+	return p.n.terminalInput().Check(ctx, pane, p.n.cli("claude"), inputwire.SendOptions{})
 }
 
 func (p ultracodePort) ReadPane(ctx context.Context, pane string) (string, error) {
@@ -74,23 +77,22 @@ func (p ultracodePort) ReadPane(ctx context.Context, pane string) (string, error
 }
 
 func (p ultracodePort) Type(ctx context.Context, pane, text string) (refused, err error) {
-	if err := p.n.prompt(ctx, pane, text); err != nil {
-		return deliveryRefusal(err), err
+	if err := p.n.terminalInput().Prompt(ctx, pane, text); err != nil {
+		return termflow.Botmux(botmuxRejection).Refusal(err), err
 	}
 	p.n.execution().Input().Typed(pane, text)
 	return nil, nil
 }
 
 func (p ultracodePort) StartsIn(ctx context.Context) (version string, onScreen bool) {
-	if h := p.n.defaultHost(); h != nil && !drivesScreen(h) {
+	if h := p.n.defaultHost(); h != nil && !termflow.DrivesScreen(h) {
 		return "", false
 	}
 	return p.n.claudeV.get(ctx), true
 }
 
 func (p ultracodePort) TakeBigRead() (done func()) {
-	bgSlot <- struct{}{}
-	return func() { <-bgSlot }
+	return metadata.TakeSlot()
 }
 
 // checkUltracodeStart asks the CLI a new session runs whether it can start with ultracode on.

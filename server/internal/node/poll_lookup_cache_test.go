@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
+	"github.com/nwverse/persona/server/internal/node/resident/runtimewire"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -40,7 +41,7 @@ func TestSessionListMatchesColdAgyMetadata(t *testing.T) {
 	n.mu.Unlock()
 	list := func(pass *listRound) string {
 		t.Helper()
-		rows := n.sessionListIn(context.Background(), false, pass)
+		rows := n.BuildRows(context.Background(), false, pass)
 		if len(rows) != 2 || rows[0].OutputTokensValue() != 30 || rows[1].OutputTokensValue() != 10 {
 			t.Fatalf("expected both transcript-backed rows in newest-first order: %+v", rows)
 		}
@@ -481,7 +482,7 @@ func BenchmarkCodexPollDirectoryFilter(b *testing.B) {
 				for b.Loop() {
 					pass := newListRound()
 					for range 400 {
-						if n.codexPool.DirBlocked(home, pass.files().realPath) {
+						if n.codexPool.DirBlocked(home, pass.files().RealPath) {
 							b.Fatal("default home was blocked")
 						}
 					}
@@ -556,10 +557,9 @@ func BenchmarkListAssistantChecks(b *testing.B) {
 		recordtest.Put(n.state, id, recordtest.Row{Cwd: room, Launcher: agyAgent})
 		fixture[i] = proto.Session{SessionID: id, Cwd: room, Agent: agyAgent, SourceKind: proto.SourceRuntime, Status: proto.StatusDone, UpdatedAt: now}
 	}
-	n.runtimes = newRuntimeRegistry()
-	h := n.runtimes.add(nil)
-	readyAs(h, agyRuntimeID, "")
-	n.runtimes.setSessions(h, fixture[:runtimeCount])
+	n.runtimes = newRuntimeDir()
+	h := linkRuntime(b, n.runtimes, nil, 0, runtimewire.Hello{Runtime: agyRuntimeID})
+	n.runtimes.SetSessions(h, fixture[:runtimeCount])
 	for i := range stoppedCount {
 		id := fmt.Sprintf("22222222-2222-4222-8222-%012d", i)
 		cwd := filepath.Join(home, fmt.Sprintf("project-%d", i%5))
@@ -580,11 +580,11 @@ func BenchmarkListAssistantChecks(b *testing.B) {
 		rows := fixture
 		for b.Loop() {
 			rows = fixture
-			for _, s := range n.boundQuietAgyAssistantsIn(rows[:runtimeCount], now, nil) {
+			for _, s := range n.BoundQuietAgyAssistantsIn(rows[:runtimeCount], now, nil) {
 				n.runtimeAssistant(s.SessionID)
 			}
 			for i := runtimeCount; i < len(rows); i++ {
-				n.markStoppedIn(&rows[i], nil)
+				n.MarkStoppedIn(&rows[i], nil)
 			}
 			n.markAgyExitedIn(rows[:], nil)
 		}
@@ -595,11 +595,11 @@ func BenchmarkListAssistantChecks(b *testing.B) {
 		for b.Loop() {
 			rows = fixture
 			pass := newListRound()
-			for _, s := range n.boundQuietAgyAssistantsIn(rows[:runtimeCount], now, pass) {
+			for _, s := range n.BoundQuietAgyAssistantsIn(rows[:runtimeCount], now, pass) {
 				n.runtimeAssistantIn(s.SessionID, pass)
 			}
 			for i := runtimeCount; i < len(rows); i++ {
-				n.markStoppedIn(&rows[i], pass)
+				n.MarkStoppedIn(&rows[i], pass)
 			}
 			n.markAgyExitedIn(rows[:], pass)
 		}

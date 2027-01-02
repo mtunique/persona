@@ -54,7 +54,7 @@ func (h schedulePromptHub) DeviceCall(ctx context.Context, p assistant.DeviceCal
 		if err := json.Unmarshal(p.Params, &req); err != nil {
 			return nil, err
 		}
-		for _, session := range h.node.sessionList(ctx, true) {
+		for _, session := range h.node.listing().List(ctx, true) {
 			if session.SessionID == req.ID {
 				session.Assistant = h.node.isAssistantSession(req.ID)
 				return json.Marshal(map[string]any{"ok": true, "session": session})
@@ -606,8 +606,8 @@ func TestScheduledRuntimeSourceRejectsFileSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "both runtime conversations listed", func() bool {
-		_, _, first := n.runtimes.rowOf(id)
-		_, _, second := n.runtimes.rowOf(uuid)
+		_, _, first := n.runtimes.RowOf(id)
+		_, _, second := n.runtimes.RowOf(uuid)
 		return first && second
 	})
 

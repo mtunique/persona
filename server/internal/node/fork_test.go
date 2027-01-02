@@ -165,7 +165,7 @@ func TestForkShortIsListed(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(dir, newID+".jsonl")); st.Size() >= 2048 {
 		t.Fatalf("the fixture's fork is %d bytes: not short", st.Size())
 	}
-	for _, s := range n.appendOffline(nil, map[string]bool{}) {
+	for _, s := range (claudeCLI{plainCLI{n}}).Offline().AppendOffline(nil, map[string]bool{}) {
 		if s.SessionID == newID {
 			if s.Title != "分支 · remember APPLE" {
 				t.Errorf("title %q", s.Title)
@@ -197,7 +197,7 @@ func TestForkable(t *testing.T) {
 	if n.forkableIn(proto.Session{SessionID: id, Agent: "claude"}, nil) {
 		t.Fatal("forkable before the transcript was found: the list must not look for it")
 	}
-	n.transcriptPath(id) // the list's rows have been looked up
+	n.TranscriptPath(id) // the list's rows have been looked up
 	if !n.forkableIn(proto.Session{SessionID: id, Agent: "claude"}, nil) {
 		t.Fatal("a Claude session with a transcript is not forkable")
 	}

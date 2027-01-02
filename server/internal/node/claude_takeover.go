@@ -11,10 +11,13 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codextakeover"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/inputwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -27,12 +30,12 @@ type claudeTakeoverSource struct {
 }
 
 func claudeTakeoverRefusal(key string) error {
-	return refusal("claude_takeover_"+key, i18n.Err("claude-takeover."+key).Error(), nil)
+	return sessionexec.Refusal("claude_takeover_"+key, i18n.Err("claude-takeover."+key).Error(), nil)
 }
 
 // The session row is an availability hint. The node checks the transcript and live writer again on both requests.
 func (n *Node) claudeTakeoverRow(s *proto.Session) {
-	if !s.CanFork || s.Assistant || s.Agent != "claude" || n.freshFork(s.SessionID) {
+	if !s.CanFork || s.Assistant || s.Agent != "claude" || n.sessionLaunch.Branches(&n.mu, n.state).Pending(s.SessionID) {
 		return
 	}
 	state, ok := claude.TakeoverRowState(s.SourceKind, s.Status, claude.TakeoverStopSupported)
@@ -52,13 +55,13 @@ func (n *Node) claudeTakeoverRow(s *proto.Session) {
 }
 
 func (n *Node) claudeTakeoverSource(id string) (claudeTakeoverSource, error) {
-	if !validID(id) || n.codexBlocked(id) || n.isAssistantSession(id) || n.freshFork(id) {
+	if !validID(id) || n.CodexBlocked(id) || n.isAssistantSession(id) || n.sessionLaunch.Branches(&n.mu, n.state).Pending(id) {
 		return claudeTakeoverSource{}, claudeTakeoverRefusal("unsupported")
 	}
 	if _, live := n.agent(id); live {
 		return claudeTakeoverSource{}, claudeTakeoverRefusal("unsupported")
 	}
-	if _, _, runtime := n.runtimes.belongs(id); runtime || n.runtimes.unlistedTranscripts()[id] {
+	if _, _, runtime := n.runtimes.Belongs(id); runtime || n.runtimes.UnlistedTranscripts()[id] {
 		return claudeTakeoverSource{}, claudeTakeoverRefusal("unsupported")
 	}
 	st, _ := n.state.Get(id)
@@ -71,8 +74,8 @@ func (n *Node) claudeTakeoverSource(id string) (claudeTakeoverSource, error) {
 	if err != nil || !file.Mode().IsRegular() || file.Size() == 0 || profile == "" {
 		return claudeTakeoverSource{}, claudeTakeoverRefusal("unsupported")
 	}
-	m := n.meta(path, file)
-	cwd := claude.TranscriptCwd(path, []string{st.Cwd(), m.start, m.cwd}, sessionassistant.ClaudeProjectName)
+	m := n.metadata().Read(path, file)
+	cwd := claude.TranscriptCwd(path, []string{st.Cwd(), m.Tail().Start, m.Tail().Cwd}, sessionassistant.ClaudeProjectName)
 	if cwd == "" || identity.IsAssistantDir(cwd) || !n.sessionScopeAllows(cwd) || n.listBlockedIn(id, cwd, nil) {
 		return claudeTakeoverSource{}, claudeTakeoverRefusal("unsupported")
 	}
@@ -80,12 +83,12 @@ func (n *Node) claudeTakeoverSource(id string) (claudeTakeoverSource, error) {
 	if n.sessionScope == nil {
 		_, indexed = readClaudeDesktopIndex(n.home).About[id]
 	}
-	launcher, execution := n.resumeLauncher(st, id, sendOpts{})
-	execution.Model = firstNonEmpty(execution.Model, m.model)
+	launcher, execution := n.resumeLauncher(st, id, inputwire.SendOptions{})
+	execution.Model = firstNonEmpty(execution.Model, m.Tail().Model)
 	execution.Source, execution.ConfigDir, execution.PlanThen, execution.EnforceReadonly, execution.SkipLiveReplies = st.ModelSource(), profile, st.PlanThen(), st.DispatchReadonly(), st.SkipLiveReplies()
 	mode, effort := n.currentModes(id, m)
-	return claudeTakeoverSource{path: path, file: file, desktop: indexed || m.surface == transcript.SurfaceDesktop || isDesktopLauncher(launcher),
-		resume: resumed{cwd: cwd, launcher: launcher, mode: mode, effort: effort, tab: m.title, execution: execution}}, nil
+	return claudeTakeoverSource{path: path, file: file, desktop: indexed || m.Tail().Surface == transcript.SurfaceDesktop || desktopLauncher(launcher),
+		resume: resumed{cwd: cwd, launcher: launcher, mode: mode, effort: effort, tab: m.Tail().Title, execution: execution}}, nil
 }
 
 func (n *Node) prepareClaudeTakeover(ctx context.Context, id string) (*proto.ClaudeTakeoverPlan, error) {
@@ -151,7 +154,7 @@ func (n *Node) commitClaudeTakeover(ctx context.Context, id, token string, confi
 		return nil, err
 	}
 	// Host and launcher checks can block. Only a writer from the confirmed plan may still be stopped now.
-	launch, err := n.launcherFor(n.startKind(hostCtx))
+	launch, err := n.launcherFor(n.StartKind(hostCtx))
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +175,7 @@ func (n *Node) commitClaudeTakeover(ctx context.Context, id, token string, confi
 			return nil, mapClaudeStopErr(ctx, err)
 		}
 	}
-	if err := settledTakeoverTranscript(ctx, src.path, claudeTakeoverRefusal("fork_only")); err != nil {
+	if err := codextakeover.SettledTranscript(ctx, src.path, claudeTakeoverRefusal("fork_only")); err != nil {
 		return nil, err
 	}
 	writer, err = n.claudeTakeoverWriter(id, r.execution.ConfigDir)
@@ -207,7 +210,7 @@ func (n *Node) claudeTakeoverWriter(id, profile string) (claude.TakeoverWriter, 
 }
 
 func (n *Node) checkClaudeTakeoverStart(ctx context.Context, id string, r resumed) (context.Context, error) {
-	ctx, err := n.takeoverHost(n.withResumeHost(ctx, id))
+	ctx, err := n.takeoverHost(n.WithResumeHost(ctx, id))
 	if err != nil {
 		return ctx, claudeTakeoverRefusal("fork_only")
 	}
@@ -218,7 +221,7 @@ func (n *Node) checkClaudeTakeoverStart(ctx context.Context, id string, r resume
 		return ctx, claudeTakeoverRefusal("fork_only")
 	}
 	ver, ok := n.canLoadClaudeTakeoverHooks(ctx)
-	if _, codex := n.codexLauncher(ctx, r.launcher); codex || !ok {
+	if _, codex := n.codexCommands().Launcher(ctx, r.launcher); codex || !ok {
 		return ctx, claudeTakeoverRefusal("fork_only")
 	}
 	ctx = context.WithValue(ctx, claudePluginsChecked{}, ver)

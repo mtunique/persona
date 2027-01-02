@@ -39,7 +39,7 @@ func (n *Node) probeRecoveryModel(ctx context.Context, launcher, model string) b
 		return false
 	}
 	if list, err := assistantRecoveryModels(ctx, n, launcher); err == nil {
-		model = nodeassistant.W122ResolvedModel(list, model)
+		model = nodeassistant.ResolvedModel(list, model)
 	}
 	return nodeassistant.ProbeGateway(ctx, base, key, model, headers)
 }
@@ -61,13 +61,13 @@ func (n *Node) launcherGateway(ctx context.Context, launcher string) (base, key,
 	if s, err := launchers.ReadSettings(filepath.Join(dir, "settings.json"), n.home, n.home); err == nil {
 		user = assistantrecovery.SettingsEnv(s)
 	}
-	return nodeassistant.W122GatewayEnv(p.Env, flag, user)
+	return nodeassistant.GatewayEnv(p.Env, flag, user)
 }
 
 // The transcript cache and launcher command both belong to the connection.
 func (n *Node) assistantFallbackFit(ctx context.Context, id, launcher string, list proto.LauncherModels, attempt *nodeassistant.Attempt) assistantrecovery.Fit {
 	m := n.metaOf(id)
-	fit, err := attempt.FallbackFit(n.home, list, m.contextTokens, m.contextWindow, func() ([]byte, error) {
+	fit, err := attempt.FallbackFit(n.home, list, m.Tail().ContextTokens, m.Tail().ContextWindow, func() ([]byte, error) {
 		return codexDebugModels(ctx, n, launcher)
 	})
 	if err != nil {

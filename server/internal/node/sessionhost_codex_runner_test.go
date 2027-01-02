@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/resident/hosted"
+
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/noderunner"
@@ -75,7 +77,7 @@ func codexRunnerAcrossNodes(t *testing.T, extra int) {
 	fhA.mu.Lock()
 	fhA.answer = func(proto.Interaction) proto.Resolution { <-held; return proto.Resolution{} } // A never answers
 	fhA.mu.Unlock()
-	t.Cleanup(func() { a.gates().Close() })
+	t.Cleanup(func() { a.commandLink().Proxy().Close() })
 
 	execution := modelExecution{StartupContext: ctx, Strict: true}
 	execution.Source.Role, execution.Source.Routine = "routine", "job"
@@ -108,7 +110,7 @@ func codexRunnerAcrossNodes(t *testing.T, extra int) {
 	}
 
 	// A's hot exit: the runner's reader stops at its applied cursor, then the adapter hands the protocol state over.
-	cursor, ok := p.RunnerProc().HandOff(runnerHandoverWithin)
+	cursor, ok := p.RunnerProc().HandOff(hosted.RunnerHandoverWithin)
 	if !ok {
 		t.Fatal("the runner was not handed over")
 	}
@@ -134,7 +136,7 @@ func codexRunnerAcrossNodes(t *testing.T, extra int) {
 	b.dir = dir
 	b.logger = log.New(logs, "B ", 0)
 	fhB := withFakeHub(t, b)
-	t.Cleanup(func() { b.gates().Close() })
+	t.Cleanup(func() { b.commandLink().Proxy().Close() })
 	listed, err := runnerSessionHost{dataDir: dir}.List(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +155,7 @@ func codexRunnerAcrossNodes(t *testing.T, extra int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs, _ := stream.(*runnerHostStream)
+	rs, _ := stream.(*hosted.Stream)
 	q, err := codexRunner{agent: runnerRuntimeCodex}.restore(ctx, b, entry, rs)
 	if err != nil {
 		_ = stream.Close()
@@ -217,7 +219,7 @@ func TestCodexVisitorLimitsSurviveHandover(t *testing.T) {
 	a.logger = log.New(logs, "A ", 0)
 	fhA := withFakeHub(t, a)
 	fhA.setCatalog("launch", nil)
-	t.Cleanup(func() { a.gates().Close() })
+	t.Cleanup(func() { a.commandLink().Proxy().Close() })
 
 	execution := modelExecution{StartupContext: sessionassistant.WithNewID(ctx, codexHandoverTestThread), Strict: true, Visitor: true}
 	execution.Source.Role, execution.Source.Routine = "routine", "job"
@@ -244,7 +246,7 @@ func TestCodexVisitorLimitsSurviveHandover(t *testing.T) {
 
 	// Real handover persistence: the adapter blob goes into a generation
 	// snapshot under the data directory and is read back from disk.
-	cursor, ok := p.RunnerProc().HandOff(runnerHandoverWithin)
+	cursor, ok := p.RunnerProc().HandOff(hosted.RunnerHandoverWithin)
 	if !ok {
 		t.Fatal("the runner was not handed over")
 	}
@@ -284,7 +286,7 @@ func TestCodexVisitorLimitsSurviveHandover(t *testing.T) {
 	b.logger = log.New(logs, "B ", 0)
 	fhB := withFakeHub(t, b)
 	fhB.setCatalog("launch", nil)
-	t.Cleanup(func() { b.gates().Close() })
+	t.Cleanup(func() { b.commandLink().Proxy().Close() })
 
 	listed, err := runnerSessionHost{dataDir: dir}.List(ctx)
 	if err != nil {
